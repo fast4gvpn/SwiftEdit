@@ -1112,24 +1112,41 @@ function dowstreamSmartStabilize(optionsJson) {
 
           subSeq.name = 'Nest_Stabilize_' + clip.name;
 
-          // Lock ONLY unlocked audio tracks that actually overlap [cStart, cEnd] (avoids History spam & prevents Premiere creating new tracks)
-          var cStartSec = Number(cStart.seconds);
-          var cEndSec = Number(cEnd.seconds);
-          var lockedAudioIndices = [];
-          for (var al = 0; al < seq.audioTracks.numTracks; al++) {
-            var aLk = seq.audioTracks[al];
-            var alreadyALocked = aLk.isLocked ? Boolean(aLk.isLocked()) : false;
-            if (!alreadyALocked && aLk.setLocked) {
-              var hasOverlapA = false;
-              for (var aci = 0; aci < aLk.clips.numItems; aci++) {
-                var aOv = aLk.clips[aci];
-                if (aOv && Number(aOv.end.seconds) > cStartSec + 0.01 && Number(aOv.start.seconds) < cEndSec - 0.01) {
-                  hasOverlapA = true;
-                  break;
-                }
+          // Strip audio channel mapping from subsequence item so overwriteClip inserts VIDEO ONLY (zero Lock Track steps!)
+          var mappedZeroAudio = false;
+          try {
+            if (subSeq.projectItem.getAudioChannelMapping && subSeq.projectItem.setAudioChannelMapping) {
+              var chMap = subSeq.projectItem.getAudioChannelMapping();
+              if (chMap) {
+                chMap.audioClipsNumber = 0;
+                subSeq.projectItem.setAudioChannelMapping(chMap);
+                mappedZeroAudio = true;
               }
-              if (hasOverlapA) {
-                try { aLk.setLocked(1); lockedAudioIndices.push(al); } catch (_ae1) {}
+            }
+          } catch (_mapErr) {
+            mappedZeroAudio = false;
+          }
+
+          // Fallback lock ONLY if setAudioChannelMapping is unsupported on this Premiere version
+          var lockedAudioIndices = [];
+          if (!mappedZeroAudio) {
+            var cStartSec = Number(cStart.seconds);
+            var cEndSec = Number(cEnd.seconds);
+            for (var al = 0; al < seq.audioTracks.numTracks; al++) {
+              var aLk = seq.audioTracks[al];
+              var alreadyALocked = aLk.isLocked ? Boolean(aLk.isLocked()) : false;
+              if (!alreadyALocked && aLk.setLocked) {
+                var hasOverlapA = false;
+                for (var aci = 0; aci < aLk.clips.numItems; aci++) {
+                  var aOv = aLk.clips[aci];
+                  if (aOv && Number(aOv.end.seconds) > cStartSec + 0.01 && Number(aOv.start.seconds) < cEndSec - 0.01) {
+                    hasOverlapA = true;
+                    break;
+                  }
+                }
+                if (hasOverlapA) {
+                  try { aLk.setLocked(1); lockedAudioIndices.push(al); } catch (_ae1) {}
+                }
               }
             }
           }
