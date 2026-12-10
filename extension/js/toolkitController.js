@@ -1173,6 +1173,37 @@
 
     // Subtitles AI
     loadSubtitleSettings();
+    $('subEngineSelect').addEventListener('change', function () {
+      saveSubtitleSettings();
+      updateSubtitleEngineUI();
+    });
+    $('setupOfflineWhisperBtn').addEventListener('click', async function () {
+      if (!appBridge.isCEP || !speechEngine) {
+        appBridge.showToast('Chức năng cài Offline chạy khi mở trong Premiere Pro.', 'info');
+        return;
+      }
+      var btn = $('setupOfflineWhisperBtn');
+      var st = $('subOfflineStatus');
+      var modelSize = $('subOfflineModelSelect') ? $('subOfflineModelSelect').value : 'base';
+      btn.disabled = true;
+      btn.textContent = '⏳ Đang cài...';
+      try {
+        await speechEngine.setupOfflineWhisper({
+          modelSize: modelSize,
+          extensionRoot: appBridge.getExtensionRoot(),
+          onProgress: function (msg) {
+            if (st) st.textContent = msg;
+          }
+        });
+        updateSubtitleEngineUI();
+        appBridge.showToast('🟢 Đã cài xong Whisper Offline! Từ giờ bạn dùng miễn phí không cần API.', 'success');
+      } catch (err) {
+        appBridge.showToast(err.message || 'Cài Whisper Offline thất bại.', 'error');
+      } finally {
+        btn.disabled = false;
+        btn.textContent = '⬇️ Cài Offline (1-Click)';
+      }
+    });
     $('runTranscribeBtn').addEventListener('click', handleTranscribeAudio);
     $('applySubGraphicsBtn').addEventListener('click', handleApplySubtitleGraphics);
     $('subSplitBtn').addEventListener('click', function () {
@@ -1269,6 +1300,28 @@
   };
 
   /* 6. AI Subtitles (CapCut-Style Audio -> Text -> Timeline Graphics) */
+  function updateSubtitleEngineUI() {
+    var eng = $('subEngineSelect') ? $('subEngineSelect').value : 'local';
+    if ($('subOfflineBox')) $('subOfflineBox').classList.toggle('hidden', eng !== 'local');
+    if ($('subCloudBox')) $('subCloudBox').classList.toggle('hidden', eng === 'local');
+
+    var st = $('subOfflineStatus');
+    if (st && eng === 'local') {
+      if (!appBridge || !appBridge.isCEP || !speechEngine) {
+        st.textContent = 'Chế độ giả lập web — chạy thật trên Premiere sẽ dùng whisper-cli Offline.';
+        return;
+      }
+      var info = speechEngine.findLocalWhisperEngine(appBridge.getExtensionRoot());
+      if (info.cli && info.modelPath) {
+        st.textContent = '🟢 Đã sẵn sàng Offline (' + nodePath.basename(info.modelPath) + ') — Không cần API!';
+      } else if (info.cli) {
+        st.textContent = '🟡 Đã có whisper-cli, bấm "⬇️ Cài Offline (1-Click)" để tải file ngôn ngữ.';
+      } else {
+        st.textContent = '⚪ Chưa cài Whisper Offline — bấm "⬇️ Cài Offline (1-Click)" để tự tải (1 lần duy nhất).';
+      }
+    }
+  }
+
   function loadSubtitleSettings() {
     try {
       var saved = JSON.parse(localStorage.getItem(SUB_SETTINGS_KEY) || '{}');
@@ -1279,6 +1332,7 @@
       if (saved.style && $('subStyleSelect')) $('subStyleSelect').value = saved.style;
       if (saved.mogrtPath && $('subMogrtInput')) $('subMogrtInput').value = saved.mogrtPath;
     } catch (_) {}
+    updateSubtitleEngineUI();
   }
 
   function saveSubtitleSettings() {

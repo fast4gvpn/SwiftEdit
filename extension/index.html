@@ -587,16 +587,27 @@
                 <span>Chỉ lấy trong khoảng In – Out trên Timeline (tối ưu cho đoạn đã cắt)</span>
               </label>
 
-              <details class="artlist-bar" style="margin-top:4px">
-                <summary>⚙️ Cài đặt Engine Nhận Diện (Cloud Groq/OpenAI hoặc Offline Whisper)</summary>
+              <details class="artlist-bar" style="margin-top:4px" open>
+                <summary>⚙️ Engine Nhận Diện (Mặc định Offline trên máy — Không cần API)</summary>
                 <div class="artlist-bar-body" style="display:flex;flex-direction:column;gap:6px">
                   <select id="subEngineSelect" class="text-input small">
-                    <option value="groq">Cloud Whisper — Groq (Miễn phí tier rộng, ~1s/phút)</option>
+                    <option value="local">Offline Local Whisper (Miễn phí 100%, không cần API Key)</option>
+                    <option value="groq">Cloud Whisper — Groq (Nếu muốn dùng API Key)</option>
                     <option value="openai">Cloud Whisper — OpenAI (whisper-1)</option>
-                    <option value="local">Offline Local Whisper (whisper-cli / whisper-cpp)</option>
                   </select>
-                  <input type="password" id="subApiKeyInput" class="text-input small" placeholder="Dán Groq API Key (gsk_...) hoặc OpenAI Key (sk-...)..." />
-                  <div class="hint-text" id="subEngineHint">Lấy Groq API Key miễn phí tại <code>console.groq.com/keys</code> (hoặc cài <code>brew install whisper-cpp</code> để chạy Offline 100%).</div>
+                  <div id="subOfflineBox" style="display:flex;flex-direction:column;gap:6px">
+                    <div class="tool-row">
+                      <select id="subOfflineModelSelect" class="text-input small flex-1">
+                        <option value="base">Model Base (~142MB — Nhanh, nhẹ máy)</option>
+                        <option value="small">Model Small (~466MB — Tiếng Việt chuẩn nhất)</option>
+                      </select>
+                      <button class="secondary-btn small" id="setupOfflineWhisperBtn" type="button">⬇️ Cài Offline (1-Click)</button>
+                    </div>
+                    <div class="hint-text" id="subOfflineStatus">Đang kiểm tra Whisper Offline trên máy...</div>
+                  </div>
+                  <div id="subCloudBox" class="hidden">
+                    <input type="password" id="subApiKeyInput" class="text-input small" placeholder="Dán Groq API Key (gsk_...) hoặc OpenAI Key (sk-...)..." />
+                  </div>
                 </div>
               </details>
 

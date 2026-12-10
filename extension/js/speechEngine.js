@@ -5,7 +5,7 @@ const path = require('path');
 const os = require('os');
 const https = require('https');
 const { execFile } = require('child_process');
-const { findBinary } = require('./mediaEngine');
+const { findBinary, downloadDirectFile } = require('./mediaEngine');
 
 const IS_WIN = process.platform === 'win32';
 const WHISPER_DIR = path.join(
@@ -243,9 +243,67 @@ function findLocalWhisperEngine(extensionRoot) {
   let modelPath = '';
   if (fs.existsSync(WHISPER_DIR)) {
     const models = fs.readdirSync(WHISPER_DIR).filter((f) => f.endsWith('.bin'));
-    if (models.length) modelPath = path.join(WHISPER_DIR, models[0]);
+    const preferred = models.find((m) => m.includes('small')) || models.find((m) => m.includes('base')) || models[0];
+    if (preferred) modelPath = path.join(WHISPER_DIR, preferred);
   }
   return { cli, modelPath, whisperDir: WHISPER_DIR };
+}
+
+async function setupOfflineWhisper({ modelSize = 'base', extensionRoot, onProgress } = {}) {
+  const size = modelSize === 'small' ? 'small' : 'base';
+  fs.mkdirSync(WHISPER_DIR, { recursive: true });
+  const report = (msg) => { if (typeof onProgress === 'function') onProgress(msg); };
+
+  let info = findLocalWhisperEngine(extensionRoot);
+  if (!info.cli) {
+    if (!IS_WIN) {
+      const brewPath = findBinary('brew') || (fs.existsSync('/opt/homebrew/bin/brew') ? '/opt/homebrew/bin/brew' : (fs.existsSync('/usr/local/bin/brew') ? '/usr/local/bin/brew' : null));
+      if (!brewPath) {
+        throw new Error('Máy chưa có Homebrew để cài whisper-cpp tự động. Hãy cài Homebrew trước hoặc chọn Cloud Groq miễn phí.');
+      }
+      report('⏳ Đang cài đặt whisper-cpp qua Homebrew (lần đầu mất ~1–2 phút)...');
+      await new Promise((resolve, reject) => {
+        execFile(brewPath, ['install', 'whisper-cpp'], { maxBuffer: 20 * 1024 * 1024 }, (err, _out, stderr) => {
+          if (err) reject(new Error(String(stderr || err.message || 'Cài whisper-cpp thất bại.')));
+          else resolve();
+        });
+      });
+    } else {
+      report('⏳ Đang tải whisper-cli.exe cho Windows...');
+      const binDir = extensionRoot ? path.join(extensionRoot, 'binaries') : WHISPER_DIR;
+      fs.mkdirSync(binDir, { recursive: true });
+      const zipPath = path.join(os.tmpdir(), 'whisper-bin-x64.zip');
+      await downloadDirectFile('https://github.com/ggml-org/whisper.cpp/releases/latest/download/whisper-bin-x64.zip', zipPath);
+      await new Promise((resolve, reject) => {
+        execFile('powershell.exe', [
+          '-NoProfile', '-Command',
+          `Expand-Archive -Path "${zipPath}" -DestinationPath "${binDir}" -Force`
+        ], (err) => {
+          try { fs.unlinkSync(zipPath); } catch (_) {}
+          if (err) reject(err);
+          else resolve();
+        });
+      });
+    }
+  }
+
+  const targetModel = path.join(WHISPER_DIR, `ggml-${size}.bin`);
+  if (!fs.existsSync(targetModel)) {
+    const modelUrl = `https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-${size}.bin`;
+    report(`⏳ Đang tải model giọng nói ggml-${size}.bin (${size === 'small' ? '466MB' : '142MB'})...`);
+    await downloadDirectFile(modelUrl, `${targetModel}.part`, (p) => {
+      if (p && typeof p.percent === 'number') {
+        report(`⏳ Đang tải model ggml-${size}.bin: ${Math.min(99, Math.round(p.percent * 1.17))}%`);
+      }
+    });
+    fs.renameSync(`${targetModel}.part`, targetModel);
+  }
+
+  info = findLocalWhisperEngine(extensionRoot);
+  if (!info.cli || !info.modelPath) {
+    throw new Error('Cài đặt chưa hoàn tất (thiếu whisper-cli hoặc file model .bin).');
+  }
+  return info;
 }
 
 function transcribeWithLocalWhisper({ audioPath, extensionRoot, language = 'vi', offsetSec = 0 }) {
@@ -294,5 +352,6 @@ module.exports = {
   splitLongCaptions,
   transcribeWithCloudWhisper,
   findLocalWhisperEngine,
+  setupOfflineWhisper,
   transcribeWithLocalWhisper
 };
