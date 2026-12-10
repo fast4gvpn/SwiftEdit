@@ -1130,6 +1130,23 @@ function dowstreamSmartStabilize(optionsJson) {
             }
           }
 
+          // Remove any empty nested audio clip Premiere may have placed on an unlocked/new audio track
+          try {
+            var subNodeId = subSeq.projectItem.nodeId || '';
+            for (var sat2 = 0; sat2 < seq.audioTracks.numTracks; sat2++) {
+              var sTr2 = seq.audioTracks[sat2];
+              for (var sac2 = sTr2.clips.numItems - 1; sac2 >= 0; sac2--) {
+                var aCand = sTr2.clips[sac2];
+                if (!aCand || !aCand.projectItem) continue;
+                var isSameNest = (subNodeId && aCand.projectItem.nodeId === subNodeId) ||
+                  (String(aCand.start.ticks) === String(cStart.ticks) && String(aCand.name || '').indexOf('Nest_Stabilize_') === 0);
+                if (isSameNest && aCand.remove) {
+                  aCand.remove(false, false);
+                }
+              }
+            }
+          } catch (_rmAudErr) {}
+
           for (var m = 0; m < entry.track.clips.numItems; m++) {
             if (String(entry.track.clips[m].start.ticks) === String(cStart.ticks)) {
               targetEntry = { clip: entry.track.clips[m], trackIndex: entry.trackIndex };
