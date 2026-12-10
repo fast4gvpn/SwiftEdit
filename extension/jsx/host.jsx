@@ -1112,13 +1112,25 @@ function dowstreamSmartStabilize(optionsJson) {
 
           subSeq.name = 'Nest_Stabilize_' + clip.name;
 
-          // Lock all unlocked audio tracks during overwriteClip so NO empty green audio clip is created
+          // Lock ONLY unlocked audio tracks that actually overlap [cStart, cEnd] (avoids History spam & prevents Premiere creating new tracks)
+          var cStartSec = Number(cStart.seconds);
+          var cEndSec = Number(cEnd.seconds);
           var lockedAudioIndices = [];
           for (var al = 0; al < seq.audioTracks.numTracks; al++) {
             var aLk = seq.audioTracks[al];
             var alreadyALocked = aLk.isLocked ? Boolean(aLk.isLocked()) : false;
             if (!alreadyALocked && aLk.setLocked) {
-              try { aLk.setLocked(1); lockedAudioIndices.push(al); } catch (_ae1) {}
+              var hasOverlapA = false;
+              for (var aci = 0; aci < aLk.clips.numItems; aci++) {
+                var aOv = aLk.clips[aci];
+                if (aOv && Number(aOv.end.seconds) > cStartSec + 0.01 && Number(aOv.start.seconds) < cEndSec - 0.01) {
+                  hasOverlapA = true;
+                  break;
+                }
+              }
+              if (hasOverlapA) {
+                try { aLk.setLocked(1); lockedAudioIndices.push(al); } catch (_ae1) {}
+              }
             }
           }
 
