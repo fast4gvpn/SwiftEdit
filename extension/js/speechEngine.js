@@ -1,0 +1,298 @@
+'use strict';
+
+const fs = require('fs');
+const path = require('path');
+const os = require('os');
+const https = require('https');
+const { execFile } = require('child_process');
+const { findBinary } = require('./mediaEngine');
+
+const IS_WIN = process.platform === 'win32';
+const WHISPER_DIR = path.join(
+  IS_WIN ? (process.env.APPDATA || path.join(os.homedir(), 'AppData', 'Roaming')) : path.join(os.homedir(), 'Library', 'Application Support'),
+  'DowStream',
+  'whisper'
+);
+
+/**
+ * Build a single 16kHz mono WAV file from multiple timeline audio clips,
+ * preserving exact timeline silence gaps relative to `originSec`.
+ */
+function buildTimelineAudioMix({ clips, ffmpegPath, outWavPath, originSec = 0 }) {
+  return new Promise((resolve, reject) => {
+    if (!ffmpegPath) {
+      reject(new Error('Không tìm thấy ffmpeg để trích xuất âm thanh.'));
+      return;
+    }
+    const valid = (clips || []).filter((c) => c && c.filePath && fs.existsSync(c.filePath) && c.clipEndSec > c.clipStartSec);
+    if (!valid.length) {
+      reject(new Error('Không có clip âm thanh hợp lệ để trích xuất.'));
+      return;
+    }
+
+    fs.mkdirSync(path.dirname(outWavPath), { recursive: true });
+
+    const args = ['-y', '-v', 'error'];
+    const filterParts = [];
+    const mixInputs = [];
+
+    valid.forEach((c, idx) => {
+      const inPt = Math.max(0, Number(c.inPointSec) || 0);
+      const dur = Math.max(0.05, Number(c.clipEndSec) - Number(c.clipStartSec));
+      const delayMs = Math.max(0, Math.round((Number(c.clipStartSec) - originSec) * 1000));
+      args.push('-ss', inPt.toFixed(3), '-t', dur.toFixed(3), '-i', c.filePath);
+      filterParts.push(`[${idx}:a]aformat=sample_rates=16000:channel_layouts=mono,adelay=${delayMs}|${delayMs}[a${idx}]`);
+      mixInputs.push(`[a${idx}]`);
+    });
+
+    if (valid.length === 1) {
+      filterParts[0] = filterParts[0].replace(`[a0]`, '[aout]');
+    } else {
+      filterParts.push(`${mixInputs.join('')}amix=inputs=${valid.length}:duration=longest:normalize=0[aout]`);
+    }
+
+    args.push('-filter_complex', filterParts.join(';'), '-map', '[aout]', '-ac', '1', '-ar', '16000', '-c:a', 'pcm_s16le', outWavPath);
+
+    execFile(ffmpegPath, args, { maxBuffer: 10 * 1024 * 1024 }, (err, _stdout, stderr) => {
+      if (err) {
+        reject(new Error(String(stderr || err.message || 'Lỗi ghép âm thanh Timeline.').trim()));
+        return;
+      }
+      resolve(outWavPath);
+    });
+  });
+}
+
+function parseSrtTimestampToSec(ts) {
+  const m = String(ts || '').trim().match(/^(\d{1,2}):(\d{2}):(\d{2})[,.](\d{1,3})$/);
+  if (!m) return 0;
+  return Number(m[1]) * 3600 + Number(m[2]) * 60 + Number(m[3]) + Number(m[4].padEnd(3, '0')) / 1000;
+}
+
+function formatSecToSrt(sec) {
+  const totalMs = Math.max(0, Math.round((Number(sec) || 0) * 1000));
+  const ms = totalMs % 1000;
+  const totalS = Math.floor(totalMs / 1000);
+  const s = totalS % 60;
+  const m = Math.floor(totalS / 60) % 60;
+  const h = Math.floor(totalS / 3600);
+  const pad2 = (n) => String(n).padStart(2, '0');
+  return `${pad2(h)}:${pad2(m)}:${pad2(s)},${String(ms).padStart(3, '0')}`;
+}
+
+/**
+ * Parse SRT text into [{ id, start, end, text }] (with optional timeline offset).
+ */
+function parseSrtToSegments(srtText, offsetSec = 0) {
+  const blocks = String(srtText || '').trim().split(/\r?\n\r?\n+/);
+  const segments = [];
+  for (const block of blocks) {
+    const lines = block.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+    if (lines.length < 2) continue;
+    const timeLineIdx = lines.findIndex((l) => l.includes('-->'));
+    if (timeLineIdx < 0) continue;
+    const parts = lines[timeLineIdx].split('-->').map((s) => s.trim());
+    if (parts.length !== 2) continue;
+    const start = Number((parseSrtTimestampToSec(parts[0]) + offsetSec).toFixed(3));
+    const end = Number((parseSrtTimestampToSec(parts[1]) + offsetSec).toFixed(3));
+    const text = lines.slice(timeLineIdx + 1).join(' ').replace(/\s+/g, ' ').trim();
+    if (text && end > start) {
+      segments.push({ id: segments.length + 1, start, end, text });
+    }
+  }
+  return segments;
+}
+
+function segmentsToSrt(segments, baseOffsetSec = 0) {
+  return (segments || [])
+    .map((seg, idx) => {
+      const s = Math.max(0, Number(seg.start) - baseOffsetSec);
+      const e = Math.max(s + 0.1, Number(seg.end) - baseOffsetSec);
+      return `${idx + 1}\n${formatSecToSrt(s)} --> ${formatSecToSrt(e)}\n${String(seg.text || '').trim()}`;
+    })
+    .join('\n\n') + '\n';
+}
+
+/**
+ * Split long subtitle segments into CapCut-style short readable captions (maxCharsPerCue).
+ */
+function splitLongCaptions(segments, maxCharsPerCue = 42) {
+  const limit = Math.max(12, Number(maxCharsPerCue) || 42);
+  const out = [];
+  for (const seg of (segments || [])) {
+    const text = String(seg.text || '').trim();
+    if (!text) continue;
+    if (text.length <= limit) {
+      out.push({ id: out.length + 1, start: seg.start, end: seg.end, text });
+      continue;
+    }
+    const words = text.split(/\s+/);
+    const chunks = [];
+    let cur = '';
+    for (const w of words) {
+      if (cur && (cur.length + 1 + w.length) > limit) {
+        chunks.push(cur);
+        cur = w;
+      } else {
+        cur = cur ? `${cur} ${w}` : w;
+      }
+    }
+    if (cur) chunks.push(cur);
+
+    const totalChars = chunks.reduce((sum, c) => sum + c.length, 0) || 1;
+    const totalDur = Math.max(0.2, seg.end - seg.start);
+    let cursor = seg.start;
+    chunks.forEach((chunk, i) => {
+      const share = (chunk.length / totalChars) * totalDur;
+      const endT = i === chunks.length - 1 ? seg.end : Number((cursor + share).toFixed(3));
+      out.push({
+        id: out.length + 1,
+        start: Number(cursor.toFixed(3)),
+        end: Math.max(Number((cursor + 0.15).toFixed(3)), endT),
+        text: chunk
+      });
+      cursor = endT;
+    });
+  }
+  return out;
+}
+
+/**
+ * Transcribe WAV/MP3 via OpenAI-compatible Whisper API (Groq or OpenAI).
+ */
+function transcribeWithCloudWhisper({ audioPath, provider = 'groq', apiKey, language = 'vi', offsetSec = 0 }) {
+  return new Promise((resolve, reject) => {
+    const key = String(apiKey || '').trim();
+    if (!key) {
+      reject(new Error('Chưa nhập API Key (Groq miễn phí hoặc OpenAI) cho chế độ Cloud Whisper.'));
+      return;
+    }
+    if (!audioPath || !fs.existsSync(audioPath)) {
+      reject(new Error('Không tìm thấy file âm thanh để nhận diện giọng nói.'));
+      return;
+    }
+
+    const isGroq = provider === 'groq';
+    const host = isGroq ? 'api.groq.com' : 'api.openai.com';
+    const apiPath = isGroq ? '/openai/v1/audio/transcriptions' : '/v1/audio/transcriptions';
+    const model = isGroq ? 'whisper-large-v3' : 'whisper-1';
+
+    const boundary = '----SwiftEditWhisper' + Date.now().toString(16);
+    const fileBuf = fs.readFileSync(audioPath);
+    const fileName = path.basename(audioPath);
+
+    const parts = [];
+    const addField = (name, val) => {
+      parts.push(Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="${name}"\r\n\r\n${val}\r\n`, 'utf8'));
+    };
+    addField('model', model);
+    addField('response_format', 'verbose_json');
+    if (language && language !== 'auto') addField('language', language);
+    parts.push(Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="${fileName}"\r\nContent-Type: audio/wav\r\n\r\n`, 'utf8'));
+    parts.push(fileBuf);
+    parts.push(Buffer.from(`\r\n--${boundary}--\r\n`, 'utf8'));
+    const body = Buffer.concat(parts);
+
+    const req = https.request({
+      hostname: host,
+      path: apiPath,
+      method: 'POST',
+      headers: {
+        'Authorization': `Bearer ${key}`,
+        'Content-Type': `multipart/form-data; boundary=${boundary}`,
+        'Content-Length': body.length
+      },
+      timeout: 120000
+    }, (res) => {
+      let raw = '';
+      res.on('data', (chunk) => { raw += chunk; });
+      res.on('end', () => {
+        try {
+          const parsed = JSON.parse(raw || '{}');
+          if (res.statusCode >= 400) {
+            reject(new Error((parsed.error && parsed.error.message) || `Whisper API lỗi HTTP ${res.statusCode}`));
+            return;
+          }
+          const rawSegs = Array.isArray(parsed.segments) ? parsed.segments : [];
+          const segs = rawSegs
+            .map((s, idx) => ({
+              id: idx + 1,
+              start: Number((Number(s.start || 0) + offsetSec).toFixed(3)),
+              end: Number((Number(s.end || 0) + offsetSec).toFixed(3)),
+              text: String(s.text || '').trim()
+            }))
+            .filter((s) => s.text && s.end > s.start);
+
+          if (!segs.length && parsed.text) {
+            segs.push({ id: 1, start: offsetSec, end: offsetSec + 3, text: String(parsed.text).trim() });
+          }
+          resolve({ segments: segs, language: parsed.language || language });
+        } catch (err) {
+          reject(new Error('Không đọc được phản hồi từ Whisper API: ' + err.message));
+        }
+      });
+    });
+    req.on('error', reject);
+    req.write(body);
+    req.end();
+  });
+}
+
+function findLocalWhisperEngine(extensionRoot) {
+  const cli = findBinary('whisper-cli', extensionRoot) || findBinary('whisper-cpp', extensionRoot) || findBinary('whisper', extensionRoot);
+  let modelPath = '';
+  if (fs.existsSync(WHISPER_DIR)) {
+    const models = fs.readdirSync(WHISPER_DIR).filter((f) => f.endsWith('.bin'));
+    if (models.length) modelPath = path.join(WHISPER_DIR, models[0]);
+  }
+  return { cli, modelPath, whisperDir: WHISPER_DIR };
+}
+
+function transcribeWithLocalWhisper({ audioPath, extensionRoot, language = 'vi', offsetSec = 0 }) {
+  return new Promise((resolve, reject) => {
+    const info = findLocalWhisperEngine(extensionRoot);
+    if (!info.cli) {
+      reject(new Error('Chưa cài đặt whisper-cli / whisper trên máy. Hãy cài qua Homebrew (brew install whisper-cpp) hoặc dùng chế độ Cloud Whisper (Groq API miễn phí).'));
+      return;
+    }
+    const isCpp = path.basename(info.cli).includes('whisper-cli') || path.basename(info.cli).includes('whisper-cpp');
+    if (isCpp && !info.modelPath) {
+      reject(new Error(`Chưa có file model .bin trong thư mục: ${info.whisperDir}`));
+      return;
+    }
+
+    const outBase = path.join(os.tmpdir(), `swiftedit_sub_${Date.now()}`);
+    const srtFile = `${outBase}.srt`;
+    const args = isCpp
+      ? ['-m', info.modelPath, '-f', audioPath, '-l', language || 'vi', '-osrt', '-of', outBase]
+      : [audioPath, '--language', language || 'vi', '--output_format', 'srt', '--output_dir', os.tmpdir(), '--fp16', 'False'];
+
+    execFile(info.cli, args, { maxBuffer: 20 * 1024 * 1024 }, (err, _stdout, stderr) => {
+      if (err) {
+        reject(new Error(String(stderr || err.message || 'Lỗi chạy Whisper local.').trim()));
+        return;
+      }
+      const actualSrt = isCpp ? srtFile : path.join(os.tmpdir(), `${path.basename(audioPath, path.extname(audioPath))}.srt`);
+      if (!fs.existsSync(actualSrt)) {
+        reject(new Error('Whisper chạy xong nhưng không tìm thấy file .srt đầu ra.'));
+        return;
+      }
+      const text = fs.readFileSync(actualSrt, 'utf8');
+      try { fs.unlinkSync(actualSrt); } catch (_) {}
+      resolve({ segments: parseSrtToSegments(text, offsetSec), language });
+    });
+  });
+}
+
+module.exports = {
+  WHISPER_DIR,
+  buildTimelineAudioMix,
+  parseSrtTimestampToSec,
+  formatSecToSrt,
+  parseSrtToSegments,
+  segmentsToSrt,
+  splitLongCaptions,
+  transcribeWithCloudWhisper,
+  findLocalWhisperEngine,
+  transcribeWithLocalWhisper
+};

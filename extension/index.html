@@ -229,6 +229,7 @@
           <button class="subtab-btn" data-subtab="easeflow" type="button">📈 EaseFlow</button>
           <button class="subtab-btn" data-subtab="color" type="button">🎨 Đồng Bộ Màu</button>
           <button class="subtab-btn" data-subtab="audio" type="button">🎵 Beat &amp; Âm Thanh</button>
+          <button class="subtab-btn" data-subtab="subtitles" type="button">💬 Phụ Đề AI</button>
           <button class="subtab-btn" data-subtab="hotkeys" type="button">⌨️ Phím Tắt Nhanh</button>
         </div>
 
@@ -557,6 +558,79 @@
                 <option value="direct">Đặt thẳng mức Gain chuẩn dB cho toàn bộ clip trên Track (Nhanh)</option>
               </select>
               <button class="accent-btn small" id="applyNormalizeBtn" type="button">🎚️ Cân Đều Âm Lượng Voice &amp; Nhạc</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- SUBTAB: AI SUBTITLES (CAPCUT STYLE) -->
+        <div class="toolkit-pane" id="subtab-subtitles">
+          <div class="toolkit-grid">
+            <div class="tool-card">
+              <div class="tool-card-title">🎙️ Chuyển Âm Thanh Thành Text (Giống CapCut)</div>
+              <div class="tool-row">
+                <select id="subSourceScopeSelect" class="text-input small flex-1">
+                  <option value="selected">Các clip Audio đang chọn trên Timeline</option>
+                  <option value="track">Toàn bộ Track Audio (giữ đúng mốc thời gian)</option>
+                </select>
+                <label class="mini-field" id="subTrackWrap" style="flex:0 0 82px"><span>Track A</span><input type="number" id="subTrackInput" class="text-input small" value="1" min="1" max="16" /></label>
+              </div>
+              <div class="tool-row">
+                <select id="subLangSelect" class="text-input small flex-1">
+                  <option value="vi">Tiếng Việt (vi)</option>
+                  <option value="en">Tiếng Anh (en)</option>
+                  <option value="auto">Tự động nhận diện (Auto)</option>
+                </select>
+                <label class="mini-field" title="Số ký tự tối đa mỗi câu phụ đề"><span>Max chữ/dòng</span><input type="number" id="subMaxCharsInput" class="text-input small" value="42" min="16" max="90" /></label>
+              </div>
+              <label class="checkbox-row" id="subInOutRow" style="margin:0">
+                <input type="checkbox" id="subInOutCheck" />
+                <span>Chỉ lấy trong khoảng In – Out trên Timeline (tối ưu cho đoạn đã cắt)</span>
+              </label>
+
+              <details class="artlist-bar" style="margin-top:4px">
+                <summary>⚙️ Cài đặt Engine Nhận Diện (Cloud Groq/OpenAI hoặc Offline Whisper)</summary>
+                <div class="artlist-bar-body" style="display:flex;flex-direction:column;gap:6px">
+                  <select id="subEngineSelect" class="text-input small">
+                    <option value="groq">Cloud Whisper — Groq (Miễn phí tier rộng, ~1s/phút)</option>
+                    <option value="openai">Cloud Whisper — OpenAI (whisper-1)</option>
+                    <option value="local">Offline Local Whisper (whisper-cli / whisper-cpp)</option>
+                  </select>
+                  <input type="password" id="subApiKeyInput" class="text-input small" placeholder="Dán Groq API Key (gsk_...) hoặc OpenAI Key (sk-...)..." />
+                  <div class="hint-text" id="subEngineHint">Lấy Groq API Key miễn phí tại <code>console.groq.com/keys</code> (hoặc cài <code>brew install whisper-cpp</code> để chạy Offline 100%).</div>
+                </div>
+              </details>
+
+              <button class="primary-btn small" id="runTranscribeBtn" type="button">🎙️ Chuyển Giọng Nói Thành Text</button>
+            </div>
+
+            <div class="tool-card">
+              <div class="jobs-queue-header" style="margin-bottom:4px">
+                <div class="tool-card-title" style="margin:0">💬 Chỉnh Câu &amp; Tạo Graphic Lên Timeline</div>
+                <div class="recent-actions">
+                  <button class="mini-btn" id="subSplitBtn" type="button" title="Tách các câu dài theo Max chữ/dòng">✂️ Tách Câu</button>
+                  <button class="mini-btn" id="subExportSrtBtn" type="button" title="Xuất ra file .SRT">📄 .SRT</button>
+                </div>
+              </div>
+
+              <div class="sub-cue-list" id="subCueList">
+                <div class="hint-text">Chưa có câu phụ đề nào. Chọn đoạn Audio thoại rồi bấm "Chuyển Giọng Nói Thành Text".</div>
+              </div>
+
+              <div class="tool-row">
+                <select id="subStyleSelect" class="text-input small flex-1">
+                  <option value="capcut_outline">CapCut Trắng Viền Đen (Chuẩn)</option>
+                  <option value="capcut_pill">Nền Đen Bo Góc Chữ Vàng</option>
+                  <option value="capcut_yellow">Chữ Vàng Highlight Bóng Đổ</option>
+                </select>
+                <label class="mini-field" style="flex:0 0 76px"><span>Cỡ chữ</span><input type="number" id="subFontSizeInput" class="text-input small" value="58" min="28" max="120" /></label>
+                <label class="mini-field" style="flex:0 0 76px"><span>Vị trí Y%</span><input type="number" id="subPosYInput" class="text-input small" value="86" min="15" max="95" /></label>
+                <label class="mini-field" style="flex:0 0 72px"><span>Track V</span><input type="number" id="subVideoTrackInput" class="text-input small" value="4" min="1" max="16" /></label>
+              </div>
+              <div class="setting-row">
+                <input type="text" id="subMogrtInput" class="text-input small" placeholder="Tùy chọn: File .mogrt phụ đề riêng (bỏ trống = dùng Graphic PNG CapCut)..." />
+                <button class="secondary-btn small" id="browseSubMogrtBtn" type="button">Chọn</button>
+              </div>
+              <button class="accent-btn small" id="applySubGraphicsBtn" type="button">✨ Tạo Graphic Phụ Đề Lên Timeline</button>
             </div>
           </div>
         </div>

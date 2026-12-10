@@ -4,12 +4,14 @@
   var COLOR_SLOTS_KEY = 'dowstream.colorSlots.v1';
   var MASK_TPL_KEY = 'dowstream.maskTemplate.v1';
   var MOGRT_TPL_KEY = 'dowstream.mogrtTemplate.v1';
+  var SUB_SETTINGS_KEY = 'swiftedit.subSettings.v1';
 
   var appBridge = null;
   var nodePath = null;
   var childProcess = null;
   var mediaEngine = null;
   var audioAnalysis = null;
+  var speechEngine = null;
   var hotkeyDaemonProc = null;
 
   var tkState = {
@@ -20,6 +22,7 @@
     hotkeys: [],
     effectsLoaded: false,
     duckUndoSnapshot: null,
+    subtitles: [],
     ease: {
       category: 'Apple',
       spec: { id: 'spring', name: 'Spring', type: 'spring', damping: 9.19, bounce: 16.03 },
@@ -42,6 +45,7 @@
       var root = appBridge.getExtensionRoot();
       mediaEngine = appBridge.nodeRequire(root ? nodePath.join(root, 'js', 'mediaEngine.js') : './js/mediaEngine.js');
       audioAnalysis = appBridge.nodeRequire(root ? nodePath.join(root, 'js', 'audioAnalysis.js') : './js/audioAnalysis.js');
+      speechEngine = appBridge.nodeRequire(root ? nodePath.join(root, 'js', 'speechEngine.js') : './js/speechEngine.js');
     } catch (_) {}
   }
 
@@ -1167,6 +1171,47 @@
     $('applyVoiceCleanBtn').addEventListener('click', handleVoiceCleanup);
     $('applyNormalizeBtn').addEventListener('click', handleNormalizeTrackLevels);
 
+    // Subtitles AI
+    loadSubtitleSettings();
+    $('runTranscribeBtn').addEventListener('click', handleTranscribeAudio);
+    $('applySubGraphicsBtn').addEventListener('click', handleApplySubtitleGraphics);
+    $('subSplitBtn').addEventListener('click', function () {
+      if (!tkState.subtitles.length || !speechEngine) return;
+      var maxC = Math.max(16, Number($('subMaxCharsInput').value) || 42);
+      tkState.subtitles = speechEngine.splitLongCaptions(tkState.subtitles, maxC);
+      renderSubtitleCues();
+      appBridge.showToast('✂️ Đã tách gọn thành ' + tkState.subtitles.length + ' câu phụ đề!', 'success');
+    });
+    $('subExportSrtBtn').addEventListener('click', function () {
+      if (!tkState.subtitles.length || !speechEngine) {
+        appBridge.showToast('Chưa có câu phụ đề nào để xuất .SRT.', 'error');
+        return;
+      }
+      var srt = speechEngine.segmentsToSrt(tkState.subtitles, 0);
+      if (appBridge.hasNode) {
+        var fs = appBridge.nodeRequire('fs');
+        var os = appBridge.nodeRequire('os');
+        var srtDir = nodePath.join(os.homedir(), process.platform === 'win32' ? 'Videos' : 'Movies', 'SwiftEdit', 'Subtitles');
+        fs.mkdirSync(srtDir, { recursive: true });
+        var srtPath = nodePath.join(srtDir, 'Subtitles_' + Date.now() + '.srt');
+        fs.writeFileSync(srtPath, srt, 'utf8');
+        appBridge.showToast('📄 Đã lưu file .SRT tại: ' + srtPath, 'success');
+      } else {
+        navigator.clipboard && navigator.clipboard.writeText(srt);
+        appBridge.showToast('📄 Đã copy nội dung .SRT vào Clipboard!', 'success');
+      }
+    });
+    $('browseSubMogrtBtn').addEventListener('click', function () {
+      if (appBridge.hasNode && appBridge.pickFileOrFolder) {
+        appBridge.pickFileOrFolder({ mode: 'file', prompt: 'Chọn file .mogrt phụ đề' }, function (picked) {
+          if (picked) {
+            $('subMogrtInput').value = picked;
+            saveSubtitleSettings();
+          }
+        });
+      }
+    });
+
     // Hotkey Capture & Registration
     var hkInput = $('hotkeyCaptureInput');
     hkInput.addEventListener('keydown', function (e) {
@@ -1222,6 +1267,280 @@
       }
     }
   };
+
+  /* 6. AI Subtitles (CapCut-Style Audio -> Text -> Timeline Graphics) */
+  function loadSubtitleSettings() {
+    try {
+      var saved = JSON.parse(localStorage.getItem(SUB_SETTINGS_KEY) || '{}');
+      if (saved.engine && $('subEngineSelect')) $('subEngineSelect').value = saved.engine;
+      if (saved.apiKey && $('subApiKeyInput')) $('subApiKeyInput').value = saved.apiKey;
+      if (saved.lang && $('subLangSelect')) $('subLangSelect').value = saved.lang;
+      if (saved.maxChars && $('subMaxCharsInput')) $('subMaxCharsInput').value = saved.maxChars;
+      if (saved.style && $('subStyleSelect')) $('subStyleSelect').value = saved.style;
+      if (saved.mogrtPath && $('subMogrtInput')) $('subMogrtInput').value = saved.mogrtPath;
+    } catch (_) {}
+  }
+
+  function saveSubtitleSettings() {
+    try {
+      localStorage.setItem(SUB_SETTINGS_KEY, JSON.stringify({
+        engine: $('subEngineSelect').value,
+        apiKey: $('subApiKeyInput').value.trim(),
+        lang: $('subLangSelect').value,
+        maxChars: Number($('subMaxCharsInput').value) || 42,
+        style: $('subStyleSelect').value,
+        mogrtPath: $('subMogrtInput').value.trim()
+      }));
+    } catch (_) {}
+  }
+
+  function renderSubtitleCues() {
+    var box = $('subCueList');
+    if (!box) return;
+    box.innerHTML = '';
+    if (!tkState.subtitles.length) {
+      box.innerHTML = '<div class="hint-text">Chưa có câu phụ đề nào. Chọn đoạn Audio thoại rồi bấm "Chuyển Giọng Nói Thành Text".</div>';
+      return;
+    }
+    tkState.subtitles.forEach(function (cue, idx) {
+      var row = document.createElement('div');
+      row.className = 'sub-cue-row';
+
+      var timeSpan = document.createElement('span');
+      timeSpan.className = 'sub-cue-time';
+      timeSpan.textContent = cue.start.toFixed(1) + 's→' + cue.end.toFixed(1) + 's';
+
+      var input = document.createElement('input');
+      input.type = 'text';
+      input.className = 'text-input small flex-1';
+      input.value = cue.text;
+      input.addEventListener('input', function () {
+        tkState.subtitles[idx].text = input.value;
+      });
+
+      var delBtn = document.createElement('button');
+      delBtn.type = 'button';
+      delBtn.className = 'mini-btn';
+      delBtn.textContent = '✕';
+      delBtn.addEventListener('click', function () {
+        tkState.subtitles.splice(idx, 1);
+        renderSubtitleCues();
+      });
+
+      row.appendChild(timeSpan);
+      row.appendChild(input);
+      row.appendChild(delBtn);
+      box.appendChild(row);
+    });
+  }
+
+  function renderSubtitlePng(text, style, fontSize, posYPct) {
+    var canvas = document.createElement('canvas');
+    canvas.width = 1920;
+    canvas.height = 1080;
+    var ctx = canvas.getContext('2d');
+    ctx.clearRect(0, 0, 1920, 1080);
+
+    var sz = Math.max(28, Math.min(120, Number(fontSize) || 58));
+    var yCenter = (Math.max(15, Math.min(95, Number(posYPct) || 86)) / 100) * 1080;
+    ctx.font = '800 ' + sz + 'px -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+
+    // Word wrap up to 2 lines cleanly if needed
+    var words = String(text || '').trim().split(/\s+/);
+    var lines = [];
+    var cur = '';
+    for (var i = 0; i < words.length; i++) {
+      var test = cur ? (cur + ' ' + words[i]) : words[i];
+      if (ctx.measureText(test).width > 1640 && cur) {
+        lines.push(cur);
+        cur = words[i];
+      } else {
+        cur = test;
+      }
+    }
+    if (cur) lines.push(cur);
+
+    var lineHeight = sz * 1.24;
+    var startY = yCenter - ((lines.length - 1) * lineHeight) / 2;
+
+    if (style === 'capcut_pill') {
+      var maxW = 0;
+      lines.forEach(function (ln) { maxW = Math.max(maxW, ctx.measureText(ln).width); });
+      var pw = maxW + 64;
+      var ph = lines.length * lineHeight + 28;
+      var px = 960 - pw / 2;
+      var py = yCenter - ph / 2;
+      ctx.fillStyle = 'rgba(12, 12, 16, 0.82)';
+      ctx.beginPath();
+      ctx.roundRect ? ctx.roundRect(px, py, pw, ph, 18) : ctx.rect(px, py, pw, ph);
+      ctx.fill();
+    }
+
+    lines.forEach(function (ln, idx) {
+      var ly = startY + idx * lineHeight;
+      if (style === 'capcut_pill') {
+        ctx.fillStyle = '#fde047';
+        ctx.fillText(ln, 960, ly);
+      } else if (style === 'capcut_yellow') {
+        ctx.shadowColor = 'rgba(0, 0, 0, 0.85)';
+        ctx.shadowBlur = 12;
+        ctx.shadowOffsetY = 4;
+        ctx.lineWidth = Math.max(6, sz * 0.14);
+        ctx.strokeStyle = '#111111';
+        ctx.strokeText(ln, 960, ly);
+        ctx.fillStyle = '#facc15';
+        ctx.fillText(ln, 960, ly);
+      } else {
+        // capcut_outline (classic white bold + black stroke)
+        ctx.shadowColor = 'rgba(0, 0, 0, 0.75)';
+        ctx.shadowBlur = 8;
+        ctx.lineWidth = Math.max(7, sz * 0.16);
+        ctx.strokeStyle = '#000000';
+        ctx.strokeText(ln, 960, ly);
+        ctx.fillStyle = '#ffffff';
+        ctx.fillText(ln, 960, ly);
+      }
+    });
+
+    var dataUrl = canvas.toDataURL('image/png');
+    return Buffer.from(dataUrl.replace(/^data:image\/png;base64,/, ''), 'base64');
+  }
+
+  async function handleTranscribeAudio() {
+    saveSubtitleSettings();
+    var scope = $('subSourceScopeSelect').value;
+    var trackNum = Number($('subTrackInput').value) || 1;
+    var inOutOnly = $('subInOutCheck').checked;
+    var lang = $('subLangSelect').value;
+    var maxChars = Math.max(16, Number($('subMaxCharsInput').value) || 42);
+    var engineMode = $('subEngineSelect').value;
+    var apiKey = $('subApiKeyInput').value.trim();
+
+    if (!appBridge.isCEP) {
+      tkState.subtitles = [
+        { id: 1, start: 1.0, end: 3.4, text: 'Chào mừng các bạn đến với ngày kỷ yếu' },
+        { id: 2, start: 3.6, end: 6.2, text: 'Hôm nay là một kỷ niệm thật đáng nhớ' }
+      ];
+      renderSubtitleCues();
+      appBridge.showToast('[Giả lập] Đã chuyển giọng nói thành 2 câu phụ đề!', 'success');
+      return;
+    }
+
+    var btn = $('runTranscribeBtn');
+    btn.disabled = true;
+    btn.textContent = '⏳ Đang trích xuất & nhận diện giọng nói...';
+
+    var os = appBridge.nodeRequire('os');
+    var fs = appBridge.nodeRequire('fs');
+    var tmpWav = nodePath.join(os.tmpdir(), 'swiftedit_stt_' + Date.now() + '.wav');
+
+    try {
+      var info = await appBridge.evalPremiere(
+        'dowstreamGetAudioForSubtitles(' + JSON.stringify(JSON.stringify({
+          scope: scope,
+          trackNumber: trackNum,
+          inOutOnly: inOutOnly
+        })) + ')'
+      );
+      if (!info || !info.ok || !info.clips || !info.clips.length) {
+        throw new Error((info && info.error) || 'Không tìm thấy clip Audio để nhận diện.');
+      }
+
+      var bins = mediaEngine.resolveBinaries(appBridge.getExtensionRoot());
+      await speechEngine.buildTimelineAudioMix({
+        clips: info.clips,
+        ffmpegPath: bins.ffmpeg,
+        outWavPath: tmpWav,
+        originSec: info.originSec || 0
+      });
+
+      var res = engineMode === 'local'
+        ? await speechEngine.transcribeWithLocalWhisper({
+            audioPath: tmpWav,
+            extensionRoot: appBridge.getExtensionRoot(),
+            language: lang,
+            offsetSec: info.originSec || 0
+          })
+        : await speechEngine.transcribeWithCloudWhisper({
+            audioPath: tmpWav,
+            provider: engineMode,
+            apiKey: apiKey,
+            language: lang,
+            offsetSec: info.originSec || 0
+          });
+
+      tkState.subtitles = speechEngine.splitLongCaptions(res.segments || [], maxChars);
+      renderSubtitleCues();
+      appBridge.showToast('🎙️ Đã nhận diện xong ' + tkState.subtitles.length + ' câu phụ đề!', 'success');
+    } catch (err) {
+      appBridge.showToast(err.message || 'Nhận diện giọng nói thất bại.', 'error');
+    } finally {
+      try { if (fs.existsSync(tmpWav)) fs.unlinkSync(tmpWav); } catch (_) {}
+      btn.disabled = false;
+      btn.textContent = '🎙️ Chuyển Giọng Nói Thành Text';
+    }
+  }
+
+  async function handleApplySubtitleGraphics() {
+    if (!tkState.subtitles.length) {
+      appBridge.showToast('Chưa có câu phụ đề nào để tạo Graphic.', 'error');
+      return;
+    }
+    saveSubtitleSettings();
+    var style = $('subStyleSelect').value;
+    var fontSize = Number($('subFontSizeInput').value) || 58;
+    var posY = Number($('subPosYInput').value) || 86;
+    var trackNum = Number($('subVideoTrackInput').value) || 4;
+    var mogrtPath = $('subMogrtInput').value.trim();
+
+    if (!appBridge.isCEP) {
+      appBridge.addSimulatorAction('Tạo ' + tkState.subtitles.length + ' Graphic Phụ đề lên V' + trackNum);
+      appBridge.showToast('[Giả lập] Đã chèn ' + tkState.subtitles.length + ' Graphic phụ đề lên V' + trackNum + '!', 'success');
+      return;
+    }
+
+    var btn = $('applySubGraphicsBtn');
+    btn.disabled = true;
+    btn.textContent = '⏳ Đang render & chèn lên Timeline...';
+
+    try {
+      var items = [];
+      if (mogrtPath) {
+        tkState.subtitles.forEach(function (cue) {
+          items.push({ startSec: cue.start, endSec: cue.end, text: cue.text, pngPath: '' });
+        });
+      } else {
+        var fs = appBridge.nodeRequire('fs');
+        var os = appBridge.nodeRequire('os');
+        var outDir = nodePath.join(os.homedir(), process.platform === 'win32' ? 'Videos' : 'Movies', 'SwiftEdit', 'Subtitles', 'Batch_' + Date.now());
+        fs.mkdirSync(outDir, { recursive: true });
+        tkState.subtitles.forEach(function (cue, i) {
+          var p = nodePath.join(outDir, 'Sub_' + String(i + 1).padStart(3, '0') + '.png');
+          fs.writeFileSync(p, renderSubtitlePng(cue.text, style, fontSize, posY));
+          items.push({ startSec: cue.start, endSec: cue.end, text: cue.text, pngPath: p });
+        });
+      }
+
+      var res = await appBridge.evalPremiere(
+        'dowstreamInsertSubtitleGraphicsBatch(' + JSON.stringify(JSON.stringify({
+          trackNumber: trackNum,
+          mogrtPath: mogrtPath,
+          items: items
+        })) + ')'
+      );
+      if (!res || !res.ok) {
+        throw new Error((res && res.error) || 'Chèn Graphic phụ đề thất bại.');
+      }
+      appBridge.showToast('✨ Đã chèn ' + res.inserted + ' Graphic phụ đề lên Track ' + res.track + '!', 'success');
+    } catch (err) {
+      appBridge.showToast(err.message || 'Tạo Graphic phụ đề thất bại.', 'error');
+    } finally {
+      btn.disabled = false;
+      btn.textContent = '✨ Tạo Graphic Phụ Đề Lên Timeline';
+    }
+  }
 
   /* 5. EaseFlow Clone Controller */
   function renderEaseFlowGraph() {

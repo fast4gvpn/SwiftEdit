@@ -2709,3 +2709,176 @@ function dowstreamStepTimelineClip(optionsJson) {
   }
 }
 
+/* =========================================================================
+ * 10. AUDIO-TO-TEXT SUBTITLES & CAPCUT GRAPHIC BATCH GENERATOR
+ * ========================================================================= */
+function dowstreamGetAudioForSubtitles(optionsJson) {
+  try {
+    var seq = app.project && app.project.activeSequence;
+    if (!seq) return _etStringify({ ok: false, error: 'Ch\u01b0a m\u1edf Sequence.' });
+
+    var opts = _etParseJson(optionsJson);
+    var scope = opts.scope || 'selected'; // 'selected' | 'track'
+    var trackIdx = Math.max(0, (Number(opts.trackNumber) || 1) - 1);
+    var inOutOnly = Boolean(opts.inOutOnly);
+
+    var rangeIn = -1;
+    var rangeOut = -1;
+    if (inOutOnly && seq.getInPointAsTime && seq.getOutPointAsTime) {
+      try {
+        var inT = seq.getInPointAsTime();
+        var outT = seq.getOutPointAsTime();
+        if (inT && outT && Number(outT.seconds) > Number(inT.seconds)) {
+          rangeIn = Number(inT.seconds);
+          rangeOut = Number(outT.seconds);
+        }
+      } catch (_ioErr) {}
+    }
+
+    var rawEntries = [];
+    if (scope === 'selected') {
+      rawEntries = _etGetSelectedClips(seq, 'audio');
+      if (!rawEntries.length) {
+        return _etStringify({ ok: false, error: 'H\u00e3y ch\u1ecdn \u00edt nh\u1ea5t 1 clip Audio tho\u1ea1i tr\u00ean Timeline (ho\u1eb7c chuy\u1ec3n sang ch\u1ebf \u0111\u1ed9 Theo Track).' });
+      }
+    } else {
+      if (trackIdx >= seq.audioTracks.numTracks) {
+        return _etStringify({ ok: false, error: 'Kh\u00f4ng t\u00ecm th\u1ea5y Track A' + (trackIdx + 1) });
+      }
+      var tr = seq.audioTracks[trackIdx];
+      for (var c = 0; c < tr.clips.numItems; c++) {
+        if (tr.clips[c]) rawEntries.push({ clip: tr.clips[c], trackIndex: trackIdx });
+      }
+    }
+
+    var clips = [];
+    var minStart = 99999999;
+    for (var i = 0; i < rawEntries.length; i++) {
+      var cl = rawEntries[i].clip;
+      if (!cl || !cl.projectItem) continue;
+      var fp = cl.projectItem.getMediaPath ? cl.projectItem.getMediaPath() : '';
+      if (!fp) continue;
+      var cStart = Number(cl.start.seconds);
+      var cEnd = Number(cl.end.seconds);
+      var cIn = Number(cl.inPoint.seconds);
+      var cOut = Number(cl.outPoint.seconds);
+
+      if (rangeIn >= 0 && rangeOut > rangeIn) {
+        if (cEnd <= rangeIn || cStart >= rangeOut) continue;
+        if (cStart < rangeIn) {
+          cIn += (rangeIn - cStart);
+          cStart = rangeIn;
+        }
+        if (cEnd > rangeOut) {
+          cOut -= (cEnd - rangeOut);
+          cEnd = rangeOut;
+        }
+      }
+
+      if (cEnd <= cStart) continue;
+      if (cStart < minStart) minStart = cStart;
+      clips.push({
+        name: cl.name,
+        filePath: fp,
+        clipStartSec: cStart,
+        clipEndSec: cEnd,
+        inPointSec: cIn,
+        outPointSec: cOut
+      });
+    }
+
+    if (!clips.length) {
+      return _etStringify({ ok: false, error: 'Kh\u00f4ng t\u00ecm th\u1ea5y \u0111o\u1ea1n Audio h\u1ee3p l\u1ec7 \u0111\u1ec3 nh\u1eadn di\u1ec7n ch\u1eef.' });
+    }
+
+    clips.sort(function (a, b) { return a.clipStartSec - b.clipStartSec; });
+    return _etStringify({ ok: true, originSec: minStart, clips: clips });
+  } catch (e) {
+    return _etStringify({ ok: false, error: String(e) });
+  }
+}
+
+function dowstreamInsertSubtitleGraphicsBatch(payloadJson) {
+  try {
+    var seq = app.project && app.project.activeSequence;
+    if (!seq) return _etStringify({ ok: false, error: 'Ch\u01b0a m\u1edf Sequence.' });
+
+    var payload = _etParseJson(payloadJson);
+    var items = payload.items || [];
+    var trackIdx = Math.max(0, Math.min(seq.videoTracks.numTracks - 1, (Number(payload.trackNumber) || seq.videoTracks.numTracks) - 1));
+    var mogrtPath = payload.mogrtPath || '';
+
+    if (!items.length) {
+      return _etStringify({ ok: false, error: 'Danh s\u00e1ch ph\u1ee5 \u0111\u1ec1 \u0111ang tr\u1ed1ng.' });
+    }
+
+    var vTrack = seq.videoTracks[trackIdx];
+    var inserted = 0;
+
+    if (mogrtPath && seq.importMGT) {
+      for (var m = 0; m < items.length; m++) {
+        var itM = items[m];
+        var stTicks = String(Math.round(Number(itM.startSec) * _ET_TICKS_PER_SEC));
+        var mgtClip = seq.importMGT(mogrtPath, stTicks, trackIdx, 0);
+        if (mgtClip) {
+          try { mgtClip.end = _etMakeTime(Number(itM.endSec)); } catch (_eM) {}
+          try {
+            var mComp = _etFindComponent(mgtClip, ['Motion Graphics Template', 'Essential Graphics']);
+            if (mComp && mComp.properties) {
+              for (var p = 0; p < mComp.properties.numItems; p++) {
+                var prop = mComp.properties[p];
+                if (prop && prop.getValue && typeof prop.getValue() === 'string') {
+                  prop.setValue(String(itM.text || ''), true);
+                  break;
+                }
+              }
+            }
+          } catch (_tM) {}
+          inserted++;
+        }
+      }
+      return _etStringify({ ok: true, inserted: inserted, track: 'V' + (trackIdx + 1) });
+    }
+
+    // Batch import all PNG caption files in a single call
+    var paths = [];
+    for (var i = 0; i < items.length; i++) {
+      if (items[i].pngPath) paths.push(items[i].pngPath);
+    }
+    if (!paths.length) {
+      return _etStringify({ ok: false, error: 'Kh\u00f4ng c\u00f3 file \u1ea3nh ph\u1ee5 \u0111\u1ec1 n\u00e0o \u0111\u1ec3 ch\u00e8n.' });
+    }
+
+    var bin = _etFindOrCreateBin('SwiftEdit Subtitles');
+    app.project.importFiles(paths, true, bin, false);
+
+    var pathMap = {};
+    for (var b = 0; b < bin.children.numItems; b++) {
+      var ch = bin.children[b];
+      if (ch && ch.getMediaPath) {
+        pathMap[ch.getMediaPath()] = ch;
+      }
+    }
+
+    for (var j = 0; j < items.length; j++) {
+      var it = items[j];
+      var pItem = pathMap[it.pngPath];
+      if (!pItem) continue;
+      var sTime = _etMakeTime(Number(it.startSec));
+      vTrack.overwriteClip(pItem, String(sTime.ticks));
+      for (var c = vTrack.clips.numItems - 1; c >= 0; c--) {
+        var cl = vTrack.clips[c];
+        if (cl && Math.abs(Number(cl.start.seconds) - Number(it.startSec)) < 0.04) {
+          try { cl.end = _etMakeTime(Number(it.endSec)); } catch (_eEnd) {}
+          break;
+        }
+      }
+      inserted++;
+    }
+
+    return _etStringify({ ok: true, inserted: inserted, track: 'V' + (trackIdx + 1) });
+  } catch (e) {
+    return _etStringify({ ok: false, error: String(e) });
+  }
+}
+

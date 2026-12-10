@@ -366,3 +366,52 @@ test('local ffmpeg conversion integration test (when ffmpeg is available)', asyn
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('speechEngine parses SRT, splits long captions, and mixes timeline clips via ffmpeg', async () => {
+  const speech = require('../extension/js/speechEngine');
+  const sampleSrt = [
+    '1',
+    '00:00:01,000 --> 00:00:05,000',
+    'Day la mot cau phu de rat dai can duoc tach thanh hai dong ngan hon cho de doc tren video',
+    '',
+    '2',
+    '00:00:06,250 --> 00:00:08,500',
+    'Cau thu hai ngan gon'
+  ].join('\n');
+
+  const parsed = speech.parseSrtToSegments(sampleSrt, 10.0);
+  assert.equal(parsed.length, 2);
+  assert.equal(parsed[0].start, 11.0);
+  assert.equal(parsed[0].end, 15.0);
+
+  const split = speech.splitLongCaptions(parsed, 36);
+  assert.ok(split.length >= 3);
+  assert.ok(split.every((s) => s.text.length <= 36));
+  assert.equal(split[0].start, 11.0);
+
+  const exportedSrt = speech.segmentsToSrt(parsed, 10.0);
+  assert.match(exportedSrt, /00:00:01,000 --> 00:00:05,000/);
+
+  const bins = engine.resolveBinaries(EXTENSION_ROOT);
+  if (bins.ffmpeg) {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'swiftedit-stt-'));
+    try {
+      const srcWav = path.join(tmpDir, 'voice.wav');
+      const mixWav = path.join(tmpDir, 'mix16k.wav');
+      execFileSync(bins.ffmpeg, ['-y', '-f', 'lavfi', '-i', 'sine=frequency=500:duration=2', srcWav], { stdio: 'ignore' });
+      await speech.buildTimelineAudioMix({
+        clips: [
+          { filePath: srcWav, clipStartSec: 10.0, clipEndSec: 11.0, inPointSec: 0 },
+          { filePath: srcWav, clipStartSec: 12.5, clipEndSec: 13.5, inPointSec: 0.5 }
+        ],
+        ffmpegPath: bins.ffmpeg,
+        outWavPath: mixWav,
+        originSec: 10.0
+      });
+      assert.ok(fs.existsSync(mixWav));
+      assert.ok(fs.statSync(mixWav).size > 20000);
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  }
+});
