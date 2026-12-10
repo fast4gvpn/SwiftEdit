@@ -587,12 +587,12 @@
                 <span>Chỉ lấy trong khoảng In – Out trên Timeline (tối ưu cho đoạn đã cắt)</span>
               </label>
 
-              <details class="artlist-bar" style="margin-top:4px" open>
-                <summary>⚙️ Engine Nhận Diện (Mặc định Offline trên máy — Không cần API)</summary>
+              <details class="artlist-bar" id="subEngineDetails" style="margin-top:4px">
+                <summary id="subEngineSummary">⚙️ Engine Nhận Diện (Bấm để chọn Groq API hoặc Offline)</summary>
                 <div class="artlist-bar-body" style="display:flex;flex-direction:column;gap:6px">
                   <select id="subEngineSelect" class="text-input small">
                     <option value="local">Offline Local Whisper (Miễn phí 100%, không cần API Key)</option>
-                    <option value="groq">Cloud Whisper — Groq (Nếu muốn dùng API Key)</option>
+                    <option value="groq">Cloud Whisper — Groq (API Key miễn phí, siêu nhanh)</option>
                     <option value="openai">Cloud Whisper — OpenAI (whisper-1)</option>
                   </select>
                   <div id="subOfflineBox" style="display:flex;flex-direction:column;gap:6px">
@@ -606,7 +606,10 @@
                     <div class="hint-text" id="subOfflineStatus">Đang kiểm tra Whisper Offline trên máy...</div>
                   </div>
                   <div id="subCloudBox" class="hidden">
-                    <input type="password" id="subApiKeyInput" class="text-input small" placeholder="Dán Groq API Key (gsk_...) hoặc OpenAI Key (sk-...)..." />
+                    <div class="setting-row">
+                      <input type="password" id="subApiKeyInput" class="text-input small flex-1" placeholder="Dán Groq API Key (gsk_...) hoặc OpenAI Key (sk-...)..." />
+                      <button class="primary-btn small" id="saveSubApiKeyBtn" type="button">💾 Lưu Key</button>
+                    </div>
                   </div>
                 </div>
               </details>
@@ -633,15 +636,24 @@
                   <option value="capcut_pill">Nền Đen Bo Góc Chữ Vàng</option>
                   <option value="capcut_yellow">Chữ Vàng Highlight Bóng Đổ</option>
                 </select>
-                <label class="mini-field" style="flex:0 0 76px"><span>Cỡ chữ</span><input type="number" id="subFontSizeInput" class="text-input small" value="58" min="28" max="120" /></label>
-                <label class="mini-field" style="flex:0 0 76px"><span>Vị trí Y%</span><input type="number" id="subPosYInput" class="text-input small" value="86" min="15" max="95" /></label>
-                <label class="mini-field" style="flex:0 0 72px"><span>Track V</span><input type="number" id="subVideoTrackInput" class="text-input small" value="4" min="1" max="16" /></label>
+              </div>
+              <div class="tool-row">
+                <label class="mini-field flex-1"><span>Cỡ chữ</span><input type="number" id="subFontSizeInput" class="text-input small" value="58" min="28" max="120" /></label>
+                <label class="mini-field flex-1" title="Vị trí theo chiều dọc khung hình (86% = sát dưới chuẩn CapCut)"><span>Vị trí Y%</span><input type="number" id="subPosYInput" class="text-input small" value="86" min="15" max="95" /></label>
+                <label class="mini-field flex-1"><span>Track V</span><input type="number" id="subVideoTrackInput" class="text-input small" value="4" min="1" max="16" /></label>
               </div>
               <div class="setting-row">
                 <input type="text" id="subMogrtInput" class="text-input small" placeholder="Tùy chọn: File .mogrt phụ đề riêng (bỏ trống = dùng Graphic PNG CapCut)..." />
                 <button class="secondary-btn small" id="browseSubMogrtBtn" type="button">Chọn</button>
               </div>
-              <button class="accent-btn small" id="applySubGraphicsBtn" type="button">✨ Tạo Graphic Phụ Đề Lên Timeline</button>
+              <label class="checkbox-row" style="margin:0">
+                <input type="checkbox" id="subReplaceOldCheck" checked />
+                <span>Tự xóa phụ đề cũ (SwiftSub_) trước khi tạo lại (không đụng clip khác)</span>
+              </label>
+              <div class="action-row">
+                <button class="accent-btn small flex-1" id="applySubGraphicsBtn" type="button">✨ Tạo Graphic Phụ Đề Lên Timeline</button>
+                <button class="secondary-btn small" id="clearSubGraphicsBtn" type="button" title="Chỉ xóa các phụ đề SwiftSub_ vừa tạo">🗑️ Xóa Phụ Đề</button>
+              </div>
             </div>
           </div>
         </div>

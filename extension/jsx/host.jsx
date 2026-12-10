@@ -2279,7 +2279,7 @@ function dowstreamInsertLowerThirdOrMogrt(optionsJson) {
       return _etStringify({ ok: false, error: 'Kh\u00f4ng t\u00ecm th\u1ea5y file \u1ea3nh Lower Third \u0111\u1ec3 ch\u00e8n.' });
     }
 
-    var bin = _etFindOrCreateBin('DowStream Graphics');
+    var bin = _dsFindOrCreateBin('DowStream Graphics');
     app.project.importFiles([pngPath], true, bin, false);
     var importedItem = null;
     for (var b = 0; b < bin.children.numItems; b++) {
@@ -2798,6 +2798,39 @@ function dowstreamGetAudioForSubtitles(optionsJson) {
   }
 }
 
+function dowstreamClearGeneratedSubtitles(optionsJson) {
+  try {
+    var seq = app.project && app.project.activeSequence;
+    if (!seq) return _etStringify({ ok: false, error: 'Ch\u01b0a m\u1edf Sequence.' });
+
+    var opts = _etParseJson(optionsJson || '{}');
+    var trackFilter = Number(opts.trackNumber) || 0;
+    var removed = 0;
+
+    for (var vt = 0; vt < seq.videoTracks.numTracks; vt++) {
+      if (trackFilter > 0 && (vt + 1) !== trackFilter) continue;
+      var tr = seq.videoTracks[vt];
+      for (var c = tr.clips.numItems - 1; c >= 0; c--) {
+        var cl = tr.clips[c];
+        if (!cl) continue;
+        var cName = String(cl.name || '');
+        var cPath = (cl.projectItem && cl.projectItem.getMediaPath) ? String(cl.projectItem.getMediaPath() || '') : '';
+        var isSwiftSub = cName.indexOf('SwiftSub_') === 0 ||
+          cPath.indexOf('SwiftSub_') >= 0 ||
+          cPath.indexOf('SwiftEdit/Subtitles') >= 0 ||
+          cPath.indexOf('SwiftEdit\\Subtitles') >= 0;
+        if (isSwiftSub && cl.remove) {
+          cl.remove(false, false);
+          removed++;
+        }
+      }
+    }
+    return _etStringify({ ok: true, removed: removed });
+  } catch (e) {
+    return _etStringify({ ok: false, error: String(e) });
+  }
+}
+
 function dowstreamInsertSubtitleGraphicsBatch(payloadJson) {
   try {
     var seq = app.project && app.project.activeSequence;
@@ -2807,6 +2840,10 @@ function dowstreamInsertSubtitleGraphicsBatch(payloadJson) {
     var items = payload.items || [];
     var trackIdx = Math.max(0, Math.min(seq.videoTracks.numTracks - 1, (Number(payload.trackNumber) || seq.videoTracks.numTracks) - 1));
     var mogrtPath = payload.mogrtPath || '';
+
+    if (payload.replacePrevious) {
+      dowstreamClearGeneratedSubtitles(_etStringify({ trackNumber: 0 }));
+    }
 
     if (!items.length) {
       return _etStringify({ ok: false, error: 'Danh s\u00e1ch ph\u1ee5 \u0111\u1ec1 \u0111ang tr\u1ed1ng.' });
@@ -2849,7 +2886,7 @@ function dowstreamInsertSubtitleGraphicsBatch(payloadJson) {
       return _etStringify({ ok: false, error: 'Kh\u00f4ng c\u00f3 file \u1ea3nh ph\u1ee5 \u0111\u1ec1 n\u00e0o \u0111\u1ec3 ch\u00e8n.' });
     }
 
-    var bin = _etFindOrCreateBin('SwiftEdit Subtitles');
+    var bin = _dsFindOrCreateBin('SwiftEdit Subtitles');
     app.project.importFiles(paths, true, bin, false);
 
     var pathMap = {};

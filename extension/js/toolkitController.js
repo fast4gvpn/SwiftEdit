@@ -1177,6 +1177,22 @@
       saveSubtitleSettings();
       updateSubtitleEngineUI();
     });
+    if ($('saveSubApiKeyBtn')) {
+      $('saveSubApiKeyBtn').addEventListener('click', function () {
+        saveSubtitleSettings();
+        updateSubtitleEngineUI();
+        if ($('subEngineDetails')) $('subEngineDetails').open = false;
+        appBridge.showToast('🔑 Đã lưu API Key & thu gọn phần cài đặt!', 'success');
+      });
+    }
+    if ($('clearSubGraphicsBtn')) {
+      $('clearSubGraphicsBtn').addEventListener('click', async function () {
+        var res = await callExtendScript('dowstreamClearGeneratedSubtitles', { trackNumber: 0 }, 'Xóa các phụ đề SwiftSub_ cũ');
+        if (res.ok && !res.simulated) {
+          appBridge.showToast('🗑️ Đã xóa ' + res.removed + ' phụ đề cũ trên Timeline (giữ nguyên các clip khác)!', 'success');
+        }
+      });
+    }
     $('setupOfflineWhisperBtn').addEventListener('click', async function () {
       if (!appBridge.isCEP || !speechEngine) {
         appBridge.showToast('Chức năng cài Offline chạy khi mở trong Premiere Pro.', 'info');
@@ -1304,6 +1320,18 @@
     var eng = $('subEngineSelect') ? $('subEngineSelect').value : 'local';
     if ($('subOfflineBox')) $('subOfflineBox').classList.toggle('hidden', eng !== 'local');
     if ($('subCloudBox')) $('subCloudBox').classList.toggle('hidden', eng === 'local');
+
+    var summary = $('subEngineSummary');
+    if (summary) {
+      if (eng === 'groq') {
+        var hasKey = $('subApiKeyInput') && $('subApiKeyInput').value.trim().length > 8;
+        summary.textContent = hasKey ? '⚙️ Engine: Groq Cloud (🟢 Đã lưu API Key — bấm để đổi)' : '⚙️ Engine: Groq Cloud (⚪ Chưa lưu API Key)';
+      } else if (eng === 'openai') {
+        summary.textContent = '⚙️ Engine: OpenAI Whisper (bấm để xem API Key)';
+      } else {
+        summary.textContent = '⚙️ Engine: Offline Local Whisper (Miễn phí — bấm để cài)';
+      }
+    }
 
     var st = $('subOfflineStatus');
     if (st && eng === 'local') {
@@ -1568,19 +1596,22 @@
       } else {
         var fs = appBridge.nodeRequire('fs');
         var os = appBridge.nodeRequire('os');
-        var outDir = nodePath.join(os.homedir(), process.platform === 'win32' ? 'Videos' : 'Movies', 'SwiftEdit', 'Subtitles', 'Batch_' + Date.now());
+        var batchId = Date.now();
+        var outDir = nodePath.join(os.homedir(), process.platform === 'win32' ? 'Videos' : 'Movies', 'SwiftEdit', 'Subtitles', 'Batch_' + batchId);
         fs.mkdirSync(outDir, { recursive: true });
         tkState.subtitles.forEach(function (cue, i) {
-          var p = nodePath.join(outDir, 'Sub_' + String(i + 1).padStart(3, '0') + '.png');
+          var p = nodePath.join(outDir, 'SwiftSub_' + batchId + '_' + String(i + 1).padStart(3, '0') + '.png');
           fs.writeFileSync(p, renderSubtitlePng(cue.text, style, fontSize, posY));
           items.push({ startSec: cue.start, endSec: cue.end, text: cue.text, pngPath: p });
         });
       }
 
+      var replacePrev = $('subReplaceOldCheck') ? $('subReplaceOldCheck').checked : true;
       var res = await appBridge.evalPremiere(
         'dowstreamInsertSubtitleGraphicsBatch(' + JSON.stringify(JSON.stringify({
           trackNumber: trackNum,
           mogrtPath: mogrtPath,
+          replacePrevious: replacePrev,
           items: items
         })) + ')'
       );
