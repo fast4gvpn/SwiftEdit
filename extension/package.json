@@ -1,0 +1,8 @@
+{
+  "name": "dowstream-premiere-extension",
+  "version": "1.0.0",
+  "description": "DowStream — Download and convert audio/video directly inside Adobe Premiere Pro",
+  "main": "index.html",
+  "author": "DowStream",
+  "license": "MIT"
+}

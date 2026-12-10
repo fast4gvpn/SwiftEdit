@@ -1,0 +1,10 @@
+{
+  "name": "dowstream",
+  "version": "1.0.0",
+  "description": "DowStream Premiere Pro CEP Extension & macOS Installer",
+  "scripts": {
+    "test": "node --test tests/mediaEngine.test.js",
+    "preview": "node preview/preview-server.js",
+    "build:installer": "bash installer/build-macos-installer.sh"
+  }
+}

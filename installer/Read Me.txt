@@ -1,0 +1,31 @@
+DowStream v1.3.0 — Media Downloader, Converter & Edit Toolkit cho Adobe Premiere Pro
+=====================================================================================
+
+HƯỚNG DẪN CÀI ĐẶT (macOS)
+-------------------------
+1. Mở file "Install DowStream.pkg" và làm theo hướng dẫn cài đặt.
+2. Bộ cài sẽ tự động:
+   - Cài extension vào: /Library/Application Support/Adobe/CEP/extensions/com.dowstream.premiere
+   - Tích hợp sẵn yt-dlp, ffmpeg (hỗ trợ GPU Apple Silicon VideoToolbox) và
+     dowstream-hotkey (bộ bắt phím tắt gốc trên macOS khi mở Premiere).
+   - Bật PlayerDebugMode cho Premiere Pro (CEP 10 / 11 / 12 / 13).
+3. Khởi động lại Adobe Premiere Pro.
+4. Trên thanh menu Premiere Pro, chọn:
+   Window > Extensions > DowStream
+
+CÁC TÍNH NĂNG CHÍNH
+-------------------
+1. Tab "Tải & Tìm Nhạc":
+   - Tìm trực tiếp trên YouTube (~1s) hoặc dán link YouTube, TikTok, FB, IG, SoundCloud.
+   - Xem video trực tiếp bằng luồng MP4, kéo thanh cắt đoạn 2 đầu, tải đa luồng song song.
+   - Hỗ trợ WAV 48kHz, MP3 320k, M4A, FLAC và Video MP4 720p (HD) → 4K (2160p).
+2. Tab "Convert File":
+   - Kéo thả file có sẵn trên máy để convert siêu tốc bằng GPU Apple Silicon & cắt đoạn.
+3. Tab "Tiện Ích Edit":
+   - Hình & Khung: Zoom In/Out & Xoay mượt, Chia khung cân đều (1x2, 2x2, 2x3, 3x3, NxM),
+     Blur nền 2 bên, Thả nhanh Vùng Blur/Màu, Chống rung tự Nest clip Slow-mo, Dồn khoảng trống.
+   - Đồng Bộ Màu: Sync Lumetri mọi mảnh cắt cùng file gốc (1 chạm), 4 Ô nhớ màu, Tô Label.
+   - Beat & Âm Thanh: Tự bắt Beat nhạc chèn Marker (lọc thưa 1/4, 1/2, 1/1), Auto-Ducking
+     tự hạ nhạc nền khi có tiếng nói/MC.
+   - Phím Tắt Nhanh: Gán phím (VD F2) cho mọi Effect, Transition & tiện ích, kiểm tra trùng
+     phím .kys của Premiere và bấm ăn ngay khi đang dựng dưới Timeline.

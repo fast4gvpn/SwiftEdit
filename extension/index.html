@@ -1,0 +1,738 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>SwiftEdit — Trợ Lý Dựng Phim &amp; Tải Nhạc DowStream</title>
+  <link rel="stylesheet" href="./css/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Top Header -->
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-dot"></div>
+        <span class="brand-name">SwiftEdit</span>
+        <span class="env-pill" id="envBadge">CEP</span>
+      </div>
+
+      <nav class="nav-tabs" role="tablist">
+        <button class="tab-btn active" data-tab="download" type="button">DowStream • Tải Nhạc</button>
+        <button class="tab-btn" data-tab="convert" type="button">Convert File</button>
+        <button class="tab-btn" data-tab="toolkit" type="button">Tiện Ích Edit</button>
+      </nav>
+
+      <div class="topbar-actions">
+        <button class="icon-pill-btn" id="recentToggleBtn" type="button" title="Recent downloads">
+          <span>Recent</span>
+          <span class="count-badge" id="recentCount">0</span>
+        </button>
+        <button class="icon-btn" id="settingsToggleBtn" type="button" title="Cài đặt">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2">
+            <circle cx="12" cy="12" r="3"></circle>
+            <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
+          </svg>
+        </button>
+      </div>
+    </header>
+
+    <!-- Main Workspace -->
+    <main class="main-content">
+      <!-- TAB 1: URL / SEARCH -->
+      <section class="tab-panel active" id="tab-download">
+        <div class="search-wrap">
+          <div class="search-bar">
+            <input
+              type="text"
+              id="urlOrSearchInput"
+              class="text-input"
+              placeholder="Tìm YouTube hoặc dán link YouTube, Artlist, TikTok, FB, IG..."
+              autocomplete="off"
+            />
+            <button class="secondary-btn" id="pasteBtn" type="button" title="Dán và tìm ngay">Dán</button>
+            <button class="primary-btn" id="inspectBtn" type="button">Tìm</button>
+          </div>
+          <div class="search-hint">Tự nhận diện link (YouTube, Artlist, TikTok, FB, IG, SoundCloud) hoặc tìm kiếm YouTube khi nhập từ khóa.</div>
+          <details class="artlist-bar">
+            <summary>🎵 Tích hợp Artlist 1-Click (Gửi thẳng từ Safari / Chrome vào Premiere)</summary>
+            <div class="artlist-bar-body">
+              <p class="hint-text" style="margin:0 0 6px 0">Vì trang <code>artlist.io</code> chặn tải HTML trực tiếp, hãy kéo nút vàng bên dưới lên thanh <b>Bookmarks Bar</b> (hoặc bấm Copy để dán vào Bookmark). Khi nghe bài nào trên Artlist, bấm nút đó để gửi thẳng vào DowStream:</p>
+              <div class="action-row">
+                <a id="artlistBookmarkletLink" class="artlist-bookmarklet-btn" href="javascript:(function(){var res=performance.getEntriesByType('resource').map(function(r){return r.name;}).filter(function(u){return u.indexOf('cms-public-artifacts.artlist.io')!==-1&&(u.indexOf('.aac')!==-1||u.indexOf('.mp3')!==-1||u.indexOf('.wav')!==-1||u.indexOf('.mp4')!==-1);});if(!res.length){alert('Hãy bấm Play bài hát trên Artlist trước rồi bấm lại nút này!');return;}var url=res[res.length-1];var title=(document.title||'').replace(/\s*[-|•].*Artlist.*$/i,'').trim()||decodeURIComponent(url.split('/').pop().split('?')[0]);var target='http://127.0.0.1:47999/api/artlist-send?url='+encodeURIComponent(url)+'&title='+encodeURIComponent(title);fetch(target,{mode:'cors'}).then(function(r){if(!r.ok)throw new Error();alert('✅ Đã gửi &quot;'+title+'&quot; sang DowStream trong Premiere Pro!');}).catch(function(){window.open(target+'&autoclose=1','_blank','width=420,height=220');});})();">⬇️ Gửi Artlist → DowStream</a>
+                <button class="secondary-btn small" id="copyArtlistBookmarkBtn" type="button">Copy Code Bookmark</button>
+              </div>
+            </div>
+          </details>
+        </div>
+
+        <!-- Search results -->
+        <div class="search-results hidden" id="searchResultsBox"></div>
+
+        <!-- Empty state -->
+        <div class="empty-hero" id="downloadEmptyState">
+          <div class="hero-icon">🎵</div>
+          <h3>Tải nhạc &amp; video ngay trong Premiere</h3>
+          <p>Gõ từ khóa để tìm trực tiếp trên YouTube hoặc dán link YouTube, TikTok, Facebook, Instagram, SoundCloud. Hỗ trợ tải nhiều file cùng lúc.</p>
+        </div>
+
+        <!-- Preview & Convert Workspace (Responsive Split Left/Right or Theater Top/Bottom) -->
+        <div class="preview-card hidden" id="previewCard">
+          <div class="preview-card-bar">
+            <span class="platform-badge" id="previewPlatform">YouTube</span>
+            <button class="secondary-btn small" id="toggleTheaterBtn" type="button" title="Chuyển chế độ chia đôi hoặc rạp chiếu phim">🎬 Rạp chiếu phim</button>
+          </div>
+
+          <div class="preview-grid">
+            <!-- Left / Top: Player & Metadata -->
+            <div class="preview-media-col">
+              <div class="media-stage">
+                <img id="previewThumb" alt="Video thumbnail" />
+                <video id="previewPlayer" class="hidden" controls playsinline></video>
+                <iframe id="previewIframe" class="hidden" referrerpolicy="strict-origin-when-cross-origin" allow="autoplay; encrypted-media; picture-in-picture" allowfullscreen></iframe>
+                <button class="center-play-btn" id="centerPlayBtn" type="button" title="Xem Video">
+                  <span class="play-triangle">▶</span>
+                </button>
+                <div class="media-overlay">
+                  <span class="duration-badge" id="previewDuration">00:00</span>
+                  <div class="player-top-actions hidden" id="playerTopActions">
+                    <button class="preview-play-btn" id="closePlayerBtn" type="button">✕ Đóng</button>
+                  </div>
+                </div>
+              </div>
+
+              <div class="media-meta">
+                <h2 id="previewTitle">Video Title</h2>
+                <div class="meta-sub">
+                  <span id="previewViews">0 views</span>
+                  <span>•</span>
+                  <span id="previewChannel">Channel</span>
+                </div>
+              </div>
+            </div>
+
+            <!-- Right / Bottom: Format, Trim & Actions -->
+            <div class="preview-controls-col">
+              <div class="format-section">
+                <label class="section-label">Định dạng xuất</label>
+                <div class="format-pills" id="downloadFormatPills">
+                  <button class="pill active" data-format="wav" type="button">WAV 48kHz</button>
+                  <button class="pill" data-format="mp3" type="button">MP3 320k</button>
+                  <button class="pill" data-format="m4a" type="button">M4A AAC</button>
+                  <button class="pill" data-format="flac" type="button">FLAC</button>
+                  <button class="pill" data-format="mp4_720" type="button">MP4 720p (HD)</button>
+                  <button class="pill" data-format="mp4_1080" type="button">MP4 1080p (FHD)</button>
+                  <button class="pill" data-format="mp4_1440" type="button">MP4 2K</button>
+                  <button class="pill" data-format="mp4_2160" type="button">MP4 4K</button>
+                </div>
+                <label class="checkbox-row hidden" id="forceCfrRow">
+                  <input type="checkbox" id="forceCfrCheckbox" />
+                  <span>Ép chuẩn H.264 CFR bằng FFmpeg (chống giật VFR)</span>
+                </label>
+              </div>
+
+              <!-- Dual-Handle Trim Range Slider + Synced Time Inputs -->
+              <div class="trim-section" id="downloadTrimBox">
+                <div class="trim-header">
+                  <label class="section-label" style="margin:0">Cắt đoạn (kéo thanh hoặc nhập giờ)</label>
+                  <div class="trim-header-right">
+                    <span class="trim-badge" id="downloadTrimSummary">Toàn bộ</span>
+                    <button class="link-muted" id="downloadTrimResetBtn" type="button">Reset</button>
+                  </div>
+                </div>
+                <div class="range-slider-wrap">
+                  <div class="range-track-bg"></div>
+                  <div class="range-track-fill" id="downloadRangeFill"></div>
+                  <input type="range" id="downloadRangeStart" min="0" max="100" value="0" step="1" />
+                  <input type="range" id="downloadRangeEnd" min="0" max="100" value="100" step="1" />
+                </div>
+                <div class="trim-row">
+                  <input type="text" id="downloadStartTime" class="text-input small" placeholder="Từ (00:00)" />
+                  <span class="trim-sep">→</span>
+                  <input type="text" id="downloadEndTime" class="text-input small" placeholder="Đến (cuối)" />
+                </div>
+              </div>
+
+              <div class="action-row">
+                <button class="primary-btn flex-1" id="downloadImportBtn" type="button">Tải &amp; Import vào Bin</button>
+                <button class="accent-btn flex-1" id="downloadTimelineBtn" type="button">Tải &amp; Chèn Timeline</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 2: LOCAL CONVERT -->
+      <section class="tab-panel" id="tab-convert">
+        <div class="convert-grid">
+          <div class="dropzone" id="localDropzone">
+            <input type="file" id="localFileInput" class="hidden" accept="audio/*,video/*,.mkv,.webm,.flac,.ogg,.m4a,.wav,.mp3,.mov,.mp4" />
+            <div class="dropzone-icon">🎛️</div>
+            <div class="dropzone-title">Kéo file nhạc hoặc video vào đây</div>
+            <div class="dropzone-sub">Hỗ trợ MP4, MOV, MKV, WEBM, M4A, FLAC, OGG, MP3...</div>
+            <button class="secondary-btn" id="chooseLocalFileBtn" type="button">Chọn file từ máy</button>
+          </div>
+
+          <div class="selected-file-card hidden" id="selectedLocalCard">
+            <div class="file-row">
+              <div class="file-badge" id="localFileExt">MP4</div>
+              <div class="file-info">
+                <div class="file-name" id="localFileName">sample.mp4</div>
+                <div class="file-path" id="localFilePath">/path/to/file</div>
+              </div>
+              <button class="icon-btn" id="clearLocalFileBtn" type="button" title="Bỏ chọn">✕</button>
+            </div>
+
+            <div class="format-section">
+              <label class="section-label">Chuyển đổi sang</label>
+              <div class="format-pills" id="convertFormatPills">
+                <button class="pill active" data-format="wav" type="button">WAV 48kHz</button>
+                <button class="pill" data-format="mp3" type="button">MP3 320k</button>
+                <button class="pill" data-format="m4a" type="button">M4A AAC</button>
+                <button class="pill" data-format="flac" type="button">FLAC</button>
+                <button class="pill" data-format="mp4_1080" type="button">MP4 CFR</button>
+              </div>
+            </div>
+
+            <div class="trim-section" id="convertTrimBox">
+              <div class="trim-header">
+                <label class="section-label" style="margin:0">Cắt đoạn khi convert</label>
+                <div class="trim-header-right">
+                  <span class="trim-badge" id="convertTrimSummary">Toàn bộ</span>
+                  <button class="link-muted" id="convertTrimResetBtn" type="button">Reset</button>
+                </div>
+              </div>
+              <div class="range-slider-wrap">
+                <div class="range-track-bg"></div>
+                <div class="range-track-fill" id="convertRangeFill"></div>
+                <input type="range" id="convertRangeStart" min="0" max="100" value="0" step="1" />
+                <input type="range" id="convertRangeEnd" min="0" max="100" value="100" step="1" />
+              </div>
+              <div class="trim-row">
+                <input type="text" id="convertStartTime" class="text-input small" placeholder="Từ (00:00)" />
+                <span class="trim-sep">→</span>
+                <input type="text" id="convertEndTime" class="text-input small" placeholder="Đến (cuối)" />
+              </div>
+            </div>
+
+            <div class="action-row">
+              <button class="primary-btn flex-1" id="convertImportBtn" type="button">Convert &amp; Import Bin</button>
+              <button class="accent-btn flex-1" id="convertTimelineBtn" type="button">Convert &amp; Chèn Timeline</button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 3: EDIT TOOLKIT -->
+      <section class="tab-panel" id="tab-toolkit">
+        <div class="subtab-bar" id="toolkitSubtabs">
+          <button class="subtab-btn active" data-subtab="visual" type="button">🎬 Hình &amp; Khung</button>
+          <button class="subtab-btn" data-subtab="easeflow" type="button">📈 EaseFlow</button>
+          <button class="subtab-btn" data-subtab="color" type="button">🎨 Đồng Bộ Màu</button>
+          <button class="subtab-btn" data-subtab="audio" type="button">🎵 Beat &amp; Âm Thanh</button>
+          <button class="subtab-btn" data-subtab="hotkeys" type="button">⌨️ Phím Tắt Nhanh</button>
+        </div>
+
+        <!-- SUBTAB 1: VISUAL & LAYOUT -->
+        <div class="toolkit-pane active" id="subtab-visual">
+          <div class="toolkit-grid">
+            <!-- Card: Zoom & Rotate -->
+            <div class="tool-card">
+              <div class="tool-card-title">🔍 Zoom In / Out &amp; Xoay</div>
+              <div class="tool-row">
+                <select id="zoomModeSelect" class="text-input small flex-1">
+                  <option value="full">Toàn clip (Đầu → Cuối)</option>
+                  <option value="start">Đầu clip (N giây)</option>
+                  <option value="end">Cuối clip (N giây)</option>
+                  <option value="static">Jump-cut tĩnh</option>
+                </select>
+                <label class="mini-field hidden" id="zoomDurWrap" style="flex:0 0 92px">
+                  <span>Giây</span>
+                  <input type="number" id="zoomDurInput" class="text-input small" value="2.5" step="0.5" min="0.2" />
+                </label>
+              </div>
+              <div class="tool-row">
+                <label class="mini-field"><span>Biên độ %</span><input type="number" id="zoomPctInput" class="text-input small" value="15" min="2" max="150" /></label>
+                <label class="mini-field"><span>Xoay (°)</span><input type="number" id="zoomRotInput" class="text-input small" value="0" step="0.5" min="-45" max="45" /></label>
+              </div>
+              <div class="tool-row">
+                <select id="zoomKeyStyleSelect" class="text-input small">
+                  <option value="two">2 Keyframe (Đầu – Cuối chuẩn)</option>
+                  <option value="smooth">Mượt nhiều điểm (Ease tự động)</option>
+                </select>
+              </div>
+              <div class="action-row">
+                <button class="primary-btn small flex-1" id="applyZoomInBtn" type="button">Zoom In</button>
+                <button class="secondary-btn small flex-1" id="applyZoomOutBtn" type="button">Zoom Out</button>
+                <button class="secondary-btn small" id="resetZoomBtn" type="button" title="Đưa Motion về gốc">↺</button>
+              </div>
+            </div>
+
+            <!-- Card: Auto Grid Split Screen -->
+            <div class="tool-card">
+              <div class="tool-card-title">⊞ Ghép Khung Cân Đều (Tự Crop)</div>
+              <div class="format-pills" id="gridPresetPills">
+                <button class="pill" data-grid="1x2" type="button">1x2</button>
+                <button class="pill" data-grid="2x1" type="button">2x1</button>
+                <button class="pill active" data-grid="2x2" type="button">2x2</button>
+                <button class="pill" data-grid="2x3" type="button">2x3</button>
+                <button class="pill" data-grid="3x3" type="button">3x3</button>
+              </div>
+              <div class="tool-row">
+                <label class="mini-field"><span>Hàng</span><input type="number" id="gridRowsInput" class="text-input small" value="2" min="1" max="6" /></label>
+                <label class="mini-field"><span>Cột</span><input type="number" id="gridColsInput" class="text-input small" value="2" min="1" max="6" /></label>
+                <label class="mini-field"><span>Viền px</span><input type="number" id="gridGapInput" class="text-input small" value="0" min="0" max="40" /></label>
+              </div>
+              <button class="accent-btn small" id="applyGridBtn" type="button">Chia Đều Khung Các Clip Đang Chọn</button>
+            </div>
+
+            <!-- Card: Blur 2 Sides & Quick Region Mask -->
+            <div class="tool-card">
+              <div class="tool-card-title">🌫️ Blur 2 Bên &amp; Vùng Phủ Nhanh (2026)</div>
+              <div class="tool-row">
+                <label class="mini-field flex-1"><span>Độ mờ nền dọc</span><input type="number" id="blurFillAmountInput" class="text-input small" value="65" min="10" max="200" /></label>
+                <button class="primary-btn small" id="applyVerticalBlurBtn" type="button">Blur Nền 2 Bên</button>
+              </div>
+              <div class="action-row">
+                <button class="secondary-btn small flex-1" id="dropBlurRegionBtn" type="button">+ Thả Vùng Blur</button>
+                <button class="secondary-btn small flex-1" id="dropColorRegionBtn" type="button">+ Thả Vùng Màu</button>
+              </div>
+              <div class="setting-row">
+                <input type="text" id="maskTemplateInput" class="text-input small" placeholder="Tùy chọn: File MaskMau.prproj riêng..." />
+                <button class="secondary-btn small" id="browseMaskTemplateBtn" type="button">Chọn</button>
+              </div>
+            </div>
+
+            <!-- Card: Stabilize, Audit & Timeline Cleanup -->
+            <div class="tool-card">
+              <div class="tool-card-title">🛡️ Chống Rung &amp; Tìm Clip Trên Timeline</div>
+              <div class="tool-row">
+                <label class="mini-field"><span>Smooth %</span><input type="number" id="warpSmoothInput" class="text-input small" value="50" min="1" max="100" /></label>
+                <button class="primary-btn small flex-1" id="smartStabilizeBtn" type="button">Chống Rung (Tự Nest Slow-mo)</button>
+              </div>
+              <div class="action-row">
+                <button class="secondary-btn small flex-1" id="auditTimelineBtn" type="button">🔎 Rà Timeline</button>
+                <button class="secondary-btn small flex-1" id="findBinClipBtn" type="button" title="Tìm clip đang chọn ở Bin trên Timeline">📍 Tìm Clip Bin</button>
+                <button class="secondary-btn small" id="closeGapsBtn" type="button" title="Dồn khoảng trống">🧲 Dồn</button>
+                <button class="secondary-btn small" id="dropAdjLayerBtn" type="button" title="Thả Adjustment Layer">+Adj</button>
+              </div>
+              <div class="action-row">
+                <button class="secondary-btn small flex-1" id="scanFrameIssuesBtn" type="button" title="Quét clip bị hụt khung viền đen hoặc 4K chưa Fit">📐 Soi Hụt Khung</button>
+                <button class="accent-btn small flex-1" id="fixFrameIssuesBtn" type="button">✨ Tự Sửa Khung</button>
+              </div>
+              <div class="action-row">
+                <button class="secondary-btn small" id="stepPrevClipBtn" type="button" title="Chọn & nhảy tới clip trước đó">◀ Clip Trước</button>
+                <button class="secondary-btn small" id="stepNextClipBtn" type="button" title="Chọn & nhảy tới clip kế tiếp">Clip Sau ▶</button>
+                <button class="accent-btn small flex-1" id="stabilizeAndNextBtn" type="button" title="Chống rung clip hiện tại rồi tự nhảy sang clip kế tiếp">🛡️ Chống Rung &amp; Tiếp ▶</button>
+              </div>
+              <div class="tool-row">
+                <label class="mini-field" title="Track Audio đích để chèn lại âm thanh gốc của clip video"><span>Track A</span><input type="number" id="restoreAudioTrackInput" class="text-input small" value="1" min="1" max="16" /></label>
+                <button class="secondary-btn small flex-1" id="restoreClipAudioBtn" type="button" title="Lấy lại đúng đoạn audio gốc của các clip video đã cắt trên Timeline">🔊 Nhập Lại Audio Clip</button>
+              </div>
+              <div class="tool-row">
+                <label class="mini-field" title="Track Video đích để chèn lại hình ảnh gốc của clip audio"><span>Track V</span><input type="number" id="restoreVideoTrackInput" class="text-input small" value="1" min="1" max="16" /></label>
+                <button class="secondary-btn small flex-1" id="restoreClipVideoBtn" type="button" title="Lấy lại đúng đoạn hình Video gốc của các clip Audio đã cắt trên Timeline">🎬 Nhập Lại Video Clip</button>
+              </div>
+              <div class="audit-list hidden" id="auditResultsList"></div>
+            </div>
+
+            <!-- Card: Lower Third & Title Presets -->
+            <div class="tool-card">
+              <div class="tool-card-title">🏷️ Khung Chữ / Lower Third &amp; Tiêu Đề Nhanh</div>
+              <div class="tool-row">
+                <select id="titlePresetSelect" class="text-input small flex-1">
+                  <option value="lower_gold">Lower Third Hiện Đại (Thanh Vàng)</option>
+                  <option value="lower_glass">Thẻ Tên Kính Mờ (Xanh Đậm)</option>
+                  <option value="center_cinematic">Tiêu Đề Giữa Màn Hình (Cinematic)</option>
+                </select>
+                <label class="mini-field" style="flex:0 0 78px"><span>Giây</span><input type="number" id="titleDurInput" class="text-input small" value="4" min="1" max="30" step="0.5" /></label>
+              </div>
+              <div class="tool-row">
+                <input type="text" id="titleMainInput" class="text-input small flex-1" placeholder="Tiêu đề chính (VD: Nguyễn Minh Anh)" />
+                <input type="text" id="titleSubInput" class="text-input small flex-1" placeholder="Phụ đề (VD: MC / Khách mời)" />
+              </div>
+              <div class="setting-row">
+                <input type="text" id="mogrtPathInput" class="text-input small" placeholder="Tùy chọn: File .mogrt riêng (bỏ trống sẽ dùng Preset sẵn)..." />
+                <button class="secondary-btn small" id="browseMogrtBtn" type="button">Chọn</button>
+              </div>
+              <button class="primary-btn small" id="insertTitleBtn" type="button">+ Chèn Khung Chữ Tại Playhead</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- SUBTAB: EASEFLOW CLONE -->
+        <div class="toolkit-pane" id="subtab-easeflow">
+          <div class="easeflow-shell">
+            <div class="easeflow-header">
+              <span class="easeflow-formula" id="easeFormulaLabel">spring(9.190, 16.030)</span>
+              <div class="recent-actions">
+                <button class="mini-btn active" id="easeModeBezierBtn" type="button">Bezier</button>
+                <button class="mini-btn" id="easeModeSpringBtn" type="button">Spring</button>
+              </div>
+            </div>
+
+            <div class="easeflow-graph-box">
+              <svg id="easeGraphSvg" viewBox="0 0 280 140" class="easeflow-svg">
+                <line x1="20" y1="25" x2="260" y2="25" class="ease-grid-line" />
+                <line x1="20" y1="70" x2="260" y2="70" class="ease-grid-line" />
+                <line x1="20" y1="115" x2="260" y2="115" class="ease-grid-line" />
+                <line x1="20" y1="25" x2="20" y2="115" class="ease-grid-line" />
+                <line x1="140" y1="25" x2="140" y2="115" class="ease-grid-line" />
+                <line x1="260" y1="25" x2="260" y2="115" class="ease-grid-line" />
+                <line id="easeHandleLine1" x1="20" y1="115" x2="80" y2="106" class="ease-handle-line" />
+                <line id="easeHandleLine2" x1="260" y1="25" x2="180" y2="25" class="ease-handle-line" />
+                <path id="easeCurvePath" d="M 20 115 L 260 25" class="ease-curve-path" />
+                <circle cx="20" cy="115" r="4" class="ease-anchor-dot" />
+                <circle cx="260" cy="25" r="4" class="ease-anchor-dot" />
+                <circle id="easeHandle1" cx="80" cy="106" r="6" class="ease-handle-dot" />
+                <circle id="easeHandle2" cx="180" cy="25" r="6" class="ease-handle-dot" />
+              </svg>
+
+              <div class="tool-row" id="easeSpringSliders">
+                <label class="mini-field"><span>Damping</span><input type="range" id="easeDampingRange" min="2" max="20" step="0.1" value="9.19" /></label>
+                <label class="mini-field"><span>Bounce</span><input type="range" id="easeBounceRange" min="6" max="30" step="0.2" value="16.03" /></label>
+              </div>
+              <div class="tool-row">
+                <label class="mini-field"><span>Độ mịn mẫu (Keys)</span><input type="range" id="easeSamplesRange" min="8" max="30" step="1" value="16" /><span id="easeSamplesVal">16</span></label>
+              </div>
+            </div>
+
+            <div class="action-row">
+              <button class="secondary-btn small" id="easeAutoBtn" type="button">Auto</button>
+              <button class="primary-btn small flex-1" id="easeApplyBtn" type="button">Apply</button>
+              <button class="secondary-btn small" id="easeResetBtn" type="button" title="Xóa các điểm Ease trung gian, trả về 2 keyframe đầu – cuối">↺ Reset</button>
+              <button class="secondary-btn small hidden" id="easeUndoBtn" type="button">Undo</button>
+            </div>
+
+            <div class="ease-cat-tabs" id="easeCatTabs">
+              <button class="ease-cat-btn" data-cat="Default" type="button">Default</button>
+              <button class="ease-cat-btn" data-cat="Essentials" type="button">Essentials</button>
+              <button class="ease-cat-btn active" data-cat="Apple" type="button">Apple</button>
+            </div>
+
+            <div class="ease-presets-grid" id="easePresetsGrid"></div>
+
+            <div class="ease-props-bar" id="easePropsBar">
+              <button class="ease-prop-pill active" data-prop="Position" type="button">● Position</button>
+              <button class="ease-prop-pill active" data-prop="Scale" type="button">● Scale</button>
+              <button class="ease-prop-pill active" data-prop="Rotation" type="button">● Rotation</button>
+              <button class="ease-prop-pill" data-prop="Opacity" type="button">● Opacity</button>
+            </div>
+
+            <details class="easeflow-guide" open>
+              <summary>❓ Cách dùng EaseFlow &amp; phân biệt Bezier / Spring</summary>
+              <ol class="easeflow-guide-list">
+                <li><strong>Tạo trước 2 keyframe đầu – cuối</strong> trên clip bằng <em>Zoom In/Out</em> hoặc tự đặt trong <em>Effect Controls</em> (Position, Scale, Rotation, Opacity).</li>
+                <li><strong>Chọn clip trên Timeline</strong>, bấm chọn đường cong mẫu (<em>Default / Essentials / Apple</em>) hoặc tự chỉnh trên lưới.</li>
+                <li><strong>Bật thuộc tính cần làm mượt</strong> ở hàng <code>● Position / Scale / Rotation / Opacity</code> rồi bấm <strong>Apply</strong> (hoặc <strong>Auto</strong> để áp nhanh, <strong>Undo</strong> để hoàn tác).</li>
+              </ol>
+              <div class="easeflow-mode-notes">
+                <div><strong>• Bezier (Đường cong mượt):</strong> Chuyển động tăng/giảm tốc êm từ A → B, không bị nảy. Ở chế độ này bạn <strong>kéo trực tiếp 2 chấm trắng</strong> trên lưới để chỉnh độ gắt ở đầu &amp; cuối.</div>
+                <div><strong>• Spring (Lò xo đàn hồi):</strong> Tạo hiệu ứng <strong>vọt lố &amp; nảy bật</strong> tự nhiên (hợp zoom nhấn mạnh, pop-up chữ/ảnh). Chỉnh <strong>Damping</strong> (hãm dao động: số nhỏ nảy nhiều, số lớn êm nhanh) và <strong>Bounce</strong> (độ căng/nảy).</div>
+                <div><strong>• Độ mịn mẫu (Keys):</strong> Số keyframe trung gian sinh ra trong Premiere (<code>16</code> là mượt chuẩn; clip dài có thể tăng <code>24–30</code>).</div>
+              </div>
+            </details>
+          </div>
+        </div>
+
+        <!-- SUBTAB 2: COLOR SYNC -->
+        <div class="toolkit-pane" id="subtab-color">
+          <div class="toolkit-grid">
+            <div class="tool-card">
+              <div class="tool-card-title">🎨 Đồng Bộ Màu Theo File Gốc (Source Sync)</div>
+              <p class="hint-text" style="margin:0">Chọn 1 đoạn đã chỉnh Lumetri Color trên Timeline, bấm nút bên dưới để tự copy màu sang toàn bộ các mảnh cắt khác có cùng file video gốc.</p>
+              <label class="checkbox-row">
+                <input type="checkbox" id="syncFromPlayheadCheck" />
+                <span>Chỉ đồng bộ các mảnh từ vị trí Playhead về cuối</span>
+              </label>
+              <div class="action-row">
+                <button class="accent-btn small flex-1" id="syncColorSourceBtn" type="button">Đồng Bộ Mọi Mảnh Cùng Source</button>
+                <button class="secondary-btn small" id="autoLabelSourceBtn" type="button">🏷️ Tô Label Theo Source</button>
+              </div>
+            </div>
+
+            <div class="tool-card">
+              <div class="jobs-queue-header" style="margin-bottom:6px">
+                <div class="tool-card-title" style="margin:0">💾 Ô Nhớ Màu Nhanh (Basic, Curves, Wheels...)</div>
+                <button class="secondary-btn small" id="addColorSlotBtn" type="button">+ Thêm Ô</button>
+              </div>
+              <div class="slots-grid" id="colorSlotsBox"></div>
+            </div>
+          </div>
+        </div>
+
+        <!-- SUBTAB 3: BEAT & AUDIO DUCKING -->
+        <div class="toolkit-pane" id="subtab-audio">
+          <div class="toolkit-grid">
+            <div class="tool-card">
+              <div class="tool-card-title">🥁 Tự Tạo Beat Nhạc Lên Timeline</div>
+              <div class="tool-row">
+                <select id="beatDivisionSelect" class="text-input small flex-1">
+                  <option value="4">Thưa — Đầu khuông (1/4 • Dễ chuyển cảnh)</option>
+                  <option value="2" selected>Vừa — Cách nhịp (1/2 • Cân đối)</option>
+                  <option value="1">Dày — Mọi phách (1/1 • Dựng nhanh)</option>
+                </select>
+                <label class="mini-field"><span>Độ nhạy</span><input type="number" id="beatSensInput" class="text-input small w-70" value="0.55" step="0.05" min="0.1" max="0.95" /></label>
+              </div>
+              <div class="action-row">
+                <button class="primary-btn small flex-1" id="analyzeBeatBtn" type="button">🎧 Dò Beat Nhạc Đang Chọn</button>
+                <button class="secondary-btn small" id="clearBeatMarkersBtn" type="button">🗑️ Xóa Beat</button>
+              </div>
+              <div class="beat-result-bar hidden" id="beatPreviewBar">
+                <span id="beatSummaryText">120 BPM • 24 markers</span>
+                <div class="recent-actions">
+                  <button class="accent-btn small" id="insertBeatMarkersBtn" type="button">📍 Chèn Marker</button>
+                  <button class="secondary-btn small" id="razorAtBeatsBtn" type="button" title="Cắt Razor trên V1 theo Beat">✂️ Cắt V1</button>
+                </div>
+              </div>
+              <div class="hint-text" style="line-height:1.4">
+                <strong>Quy chuẩn Độ nhạy (0.10 – 0.95):</strong> Nhạc EDM / Remix nhiều bass: <code>0.35 – 0.45</code> (chỉ bắt trống chính) • Pop / Ballad / Kỷ yếu: <code>0.50 – 0.60</code> (chuẩn) • Nhạc nhẹ / Acoustic: <code>0.70 – 0.85</code> (bắt cả tiếng gõ nhẹ).
+              </div>
+            </div>
+
+            <div class="tool-card">
+              <div class="tool-card-title">🔉 Giảm Nhạc Nền Theo Voice Nói (Auto-Ducking)</div>
+              <div class="tool-row">
+                <label class="mini-field"><span>Voice</span><input type="number" id="duckVoiceTrackInput" class="text-input small" value="1" min="1" max="16" /></label>
+                <label class="mini-field"><span>Nhạc</span><input type="number" id="duckMusicTrackInput" class="text-input small" value="2" min="1" max="16" /></label>
+                <label class="mini-field" title="Mức âm lượng nhạc khi KHÔNG có thoại (VD: -4 dB)"><span>Tăng dB</span><input type="number" id="duckBaseDbInput" class="text-input small" value="0" min="-30" max="6" step="1" /></label>
+              </div>
+              <div class="tool-row">
+                <label class="mini-field" title="Mức âm lượng nhạc khi CÓ thoại (VD: -12 dB)"><span>Hạ dB</span><input type="number" id="duckDbInput" class="text-input small" value="-12" min="-40" max="-1" /></label>
+                <label class="mini-field" title="Tổng thời gian giãn mượt khi hạ/nâng nhạc (giây)"><span>Fade (s)</span><input type="number" id="duckFadeInput" class="text-input small" value="1" step="0.1" min="0.1" max="3.0" /></label>
+                <label class="mini-field" title="Số điểm keyframe ở mỗi đầu hạ/nâng (VD: 3 hoặc 4 điểm neo tự chia đều theo Fade)"><span>Điểm neo</span><input type="number" id="duckFadeKeysInput" class="text-input small" value="3" min="2" max="6" step="1" /></label>
+              </div>
+              <div class="tool-row">
+                <select id="duckAlignSelect" class="text-input small flex-1" title="Vị trí các điểm neo so với mép đầu/cuối của Voice">
+                  <option value="center">Căn Voice ở giữa điểm neo (Mượt tự nhiên)</option>
+                  <option value="before">Hạ xong 100% trước khi Voice bắt đầu</option>
+                  <option value="inside">Hạ từ mép Voice lấn vào trong</option>
+                </select>
+              </div>
+              <select id="duckModeSelect" class="text-input small">
+                <option value="clips">Theo các đoạn thoại đã cắt rời trên Track Voice (Nhanh)</option>
+                <option value="waveform">Dò sóng âm khoảng lặng bằng FFmpeg (File MC dài liền mạch)</option>
+              </select>
+              <label class="checkbox-row" style="margin:0">
+                <input type="checkbox" id="duckSelectedOnlyCheck" checked />
+                <span>Chỉ giảm bài nhạc đang chọn trên Timeline (bỏ tích = toàn bộ Track Nhạc)</span>
+              </label>
+              <div class="action-row">
+                <button class="accent-btn small flex-1" id="applyAutoDuckBtn" type="button">Tự Động Hạ Nhạc Khi Có Tiếng Nói</button>
+                <button class="secondary-btn small hidden" id="undoAutoDuckBtn" type="button" title="Hoàn tác lần giảm nhạc vừa rồi">↺ Hoàn Tác</button>
+              </div>
+            </div>
+
+            <!-- Card: Auto Silence Jump-Cut & Voice Cleanup -->
+            <div class="tool-card">
+              <div class="tool-card-title">✂️ Cắt Khoảng Lặng &amp; Lọc Gió / Thở / Sì Xèo</div>
+              <div class="tool-row">
+                <label class="mini-field" title="Âm lượng dưới ngưỡng này bị coi là im lặng/gió"><span>Ngưỡng (dB)</span><input type="number" id="silNoiseDbInput" class="text-input small" value="-32" min="-55" max="-12" step="1" /></label>
+                <label class="mini-field" title="Khoảng lặng ngắn hơn mức này sẽ giữ nguyên để không cắt sát lời"><span>Lặng (s)</span><input type="number" id="silMinDurInput" class="text-input small" value="0.45" min="0.15" max="3.0" step="0.05" /></label>
+                <label class="mini-field" title="Khoảng đệm chừa lại trước & sau câu nói để không bị cụt chữ"><span>Chừa biên (s)</span><input type="number" id="silPaddingInput" class="text-input small" value="0.15" min="0.02" max="0.6" step="0.02" /></label>
+              </div>
+              <div class="tool-row">
+                <label class="checkbox-row" style="margin:0"><input type="checkbox" id="silWindFilterCheck" checked /><span>Lọc gió / thở &lt;90Hz + DeNoise</span></label>
+                <label class="checkbox-row" style="margin:0"><input type="checkbox" id="silRippleCheck" checked /><span>Dồn khít sau khi cắt</span></label>
+              </div>
+              <div class="action-row">
+                <button class="primary-btn small flex-1" id="applyJumpCutBtn" type="button">✂️ Cắt Khoảng Lặng Clip Chọn</button>
+                <button class="secondary-btn small" id="applyVoiceCleanBtn" type="button" title="Gắn Highpass 90Hz + DeNoise khử gió/sì xèo">🌬️ Lọc Gió/Ồn</button>
+              </div>
+              <div class="hint-text" style="line-height:1.4">
+                <strong>Quy chuẩn ngưỡng:</strong> Phòng kín / mic tốt: <code>-38 ~ -34 dB</code> • Ngoài trời gió nhẹ / hội trường: <code>-28 ~ -24 dB</code> (bật Lọc gió) • <em>Chừa biên</em> chuẩn <code>0.12s – 0.18s</code> để không cụt đầu/cuối chữ; lặng sát lời nói (&lt; Lặng s) sẽ tự giữ nguyên.
+              </div>
+            </div>
+
+            <!-- Card: Auto Loudness / Gain Normalize -->
+            <div class="tool-card">
+              <div class="tool-card-title">🎚️ Chuẩn Hóa Âm Lượng Voice &amp; Nhạc (Auto Loudness)</div>
+              <div class="tool-row">
+                <label class="mini-field"><span>Track Voice</span><input type="number" id="normVoiceTrackInput" class="text-input small" value="1" min="1" max="16" /></label>
+                <label class="mini-field"><span>Chuẩn (dB)</span><input type="number" id="normVoiceDbInput" class="text-input small" value="-6" min="-24" max="3" step="1" /></label>
+                <label class="mini-field"><span>Track Nhạc</span><input type="number" id="normMusicTrackInput" class="text-input small" value="2" min="1" max="16" /></label>
+                <label class="mini-field"><span>Chuẩn (dB)</span><input type="number" id="normMusicDbInput" class="text-input small" value="-18" min="-36" max="0" step="1" /></label>
+              </div>
+              <select id="normModeSelect" class="text-input small">
+                <option value="measure">Đo sóng âm thực tế từng clip bằng FFmpeg (Cân đều to nhỏ)</option>
+                <option value="direct">Đặt thẳng mức Gain chuẩn dB cho toàn bộ clip trên Track (Nhanh)</option>
+              </select>
+              <button class="accent-btn small" id="applyNormalizeBtn" type="button">🎚️ Cân Đều Âm Lượng Voice &amp; Nhạc</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- SUBTAB 4: GLOBAL HOTKEYS & CONFLICT CHECK -->
+        <div class="toolkit-pane" id="subtab-hotkeys">
+          <div class="tool-card">
+            <div class="jobs-queue-header">
+              <div class="tool-card-title" style="margin:0">⌨️ Phím Tắt Nhanh Trong Premiere (Swift Helper)</div>
+              <span class="trim-badge" id="hotkeyDaemonBadge">Đang kiểm tra...</span>
+            </div>
+            <p class="hint-text" style="margin:0">Phím tắt chỉ kích hoạt khi cửa sổ đang mở là Adobe Premiere Pro, bấm ăn ngay cả khi chuột đang ở Timeline.</p>
+
+            <div class="hotkey-form">
+              <input type="text" id="hotkeyCaptureInput" class="text-input small" placeholder="Click vào đây rồi nhấn phím (VD: F2, Alt+1)..." readonly />
+              <select id="hotkeyActionSelect" class="text-input small flex-1">
+                <optgroup label="Tiện Ích DowStream">
+                  <option value="tool:smartStabilize">🛡️ Chống rung thông minh (Auto-Nest)</option>
+                  <option value="tool:stabilizeAndNext">🛡️ Chống rung &amp; Nhảy clip kế tiếp</option>
+                  <option value="tool:stepNextClip">⏭️ Nhảy tới Clip kế tiếp trên Timeline</option>
+                  <option value="tool:zoomIn">🔍 Zoom In mượt (theo cấu hình hiện tại)</option>
+                  <option value="tool:zoomOut">🔎 Zoom Out mượt</option>
+                  <option value="tool:syncColor">🎨 Đồng bộ màu mọi mảnh cùng Source</option>
+                  <option value="tool:grid2x2">⊞ Chia khung 2x2 cân đều</option>
+                  <option value="tool:verticalBlur">🌫️ Blur nền 2 bên (video dọc)</option>
+                  <option value="tool:dropBlurRegion">+ Thả vùng Blur nhanh</option>
+                  <option value="tool:closeGaps">🧲 Dồn khít khoảng trống Timeline</option>
+                  <option value="tool:dropAdj">+ Thả Adjustment Layer</option>
+                </optgroup>
+                <optgroup label="Video Effects (Premiere)">
+                  <option value="videoEffect:Warp Stabilizer">Effect: Warp Stabilizer</option>
+                  <option value="videoEffect:Gaussian Blur">Effect: Gaussian Blur</option>
+                  <option value="videoEffect:Transform">Effect: Transform</option>
+                  <option value="videoEffect:Crop">Effect: Crop</option>
+                  <option value="videoEffect:Lumetri Color">Effect: Lumetri Color</option>
+                </optgroup>
+                <optgroup label="Audio Effects (Premiere)">
+                  <option value="audioEffect:DeNoise">Audio: DeNoise (Khử ồn)</option>
+                  <option value="audioEffect:DeReverb">Audio: DeReverb (Khử vang)</option>
+                  <option value="audioEffect:Parametric Equalizer">Audio: Parametric Equalizer</option>
+                  <option value="audioEffect:Hard Limiter">Audio: Hard Limiter</option>
+                </optgroup>
+                <optgroup label="Transitions (Chuyển cảnh)">
+                  <option value="videoTransition:Cross Dissolve">Transition: Cross Dissolve</option>
+                  <option value="videoTransition:Dip to Black">Transition: Dip to Black</option>
+                  <option value="videoTransition:Dip to White">Transition: Dip to White</option>
+                  <option value="audioTransition:Constant Power">Audio Transition: Constant Power</option>
+                </optgroup>
+              </select>
+              <button class="primary-btn small" id="addHotkeyBtn" type="button">+ Gán Phím</button>
+            </div>
+
+            <div class="conflict-status hidden" id="hotkeyConflictStatus"></div>
+            <div class="slots-grid" id="hotkeysListBox"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Concurrent Multi-Task Queue -->
+      <div class="jobs-queue hidden" id="jobsQueueBox">
+        <div class="jobs-queue-header">
+          <span class="section-label" style="margin:0">Đang xử lý song song (<span id="activeJobsCount">0</span>)</span>
+          <button class="link-muted" id="clearDoneJobsBtn" type="button">Ẩn mục xong</button>
+        </div>
+        <div class="jobs-list" id="jobsList"></div>
+      </div>
+
+      <!-- Quick Drag Card for Most Recent Output -->
+      <div class="last-result-card hidden" id="lastResultCard" draggable="true">
+        <div class="last-result-left">
+          <span class="fmt-tag" id="lastResultBadge">WAV</span>
+          <div class="recent-info">
+            <div class="recent-title" id="lastResultTitle">Output file</div>
+            <div class="recent-sub">Kéo thẻ này vào Project / Timeline Premiere</div>
+          </div>
+        </div>
+        <div class="recent-actions">
+          <button class="mini-btn" id="lastResultBinBtn" type="button">+Bin</button>
+          <button class="mini-btn" id="lastResultTlBtn" type="button">+TL</button>
+          <button class="mini-btn" id="lastResultFinderBtn" type="button" title="Mở trong Finder">📂</button>
+          <span class="drag-grip" title="Kéo vào Premiere">⋮⋮</span>
+        </div>
+      </div>
+
+      <!-- Status Toast -->
+      <div class="toast hidden" id="toastBox"></div>
+
+      <!-- Simulated Premiere Pro Bin/Timeline Bar (only shown in Browser Simulator mode) -->
+      <div class="mock-premiere-bar hidden" id="mockPremiereBar">
+        <div class="section-label">Premiere Pro Simulator (Bin &amp; Timeline)</div>
+        <div class="mock-timeline-list" id="mockTimelineList"></div>
+      </div>
+    </main>
+
+    <!-- Floating Popover: Recent Downloads -->
+    <aside class="popover-panel hidden" id="recentPopover">
+      <div class="popover-header">
+        <div>
+          <h3>Recent downloads</h3>
+          <span class="hint-text">Drag to timeline / bin</span>
+        </div>
+        <div class="popover-header-actions">
+          <button class="link-muted" id="clearHistoryBtn" type="button">Clear</button>
+          <button class="icon-btn" id="closeRecentBtn" type="button">✕</button>
+        </div>
+      </div>
+
+      <div class="recent-list" id="recentList"></div>
+
+      <div class="popover-footer">
+        <span class="status-text" id="footerQuotaText">Unlimited • Local Engine</span>
+        <button class="secondary-btn small" id="openOutputDirBtn" type="button">Mở thư mục</button>
+      </div>
+    </aside>
+
+    <!-- Modal: Settings -->
+    <aside class="popover-panel hidden" id="settingsPanel">
+      <div class="popover-header">
+        <h3>Cài đặt SwiftEdit</h3>
+        <button class="icon-btn" id="closeSettingsBtn" type="button">✕</button>
+      </div>
+
+      <div class="settings-body">
+        <div class="setting-item">
+          <label class="section-label">Thư mục lưu file đầu ra</label>
+          <div class="setting-row">
+            <input type="text" id="outputDirInput" class="text-input small" />
+            <button class="secondary-btn small" id="browseOutputDirBtn" type="button">Chọn</button>
+          </div>
+          <label class="checkbox-row">
+            <input type="checkbox" id="preferProjectDirCheckbox" checked />
+            <span>Ưu tiên lưu cạnh file Project (.prproj) đang mở</span>
+          </label>
+        </div>
+
+        <div class="setting-item">
+          <label class="section-label">Tên Bin trong Premiere Pro</label>
+          <input type="text" id="binNameInput" class="text-input small" value="DowStream Downloads" />
+        </div>
+
+        <div class="setting-item">
+          <label class="section-label">Sample Rate Audio</label>
+          <select id="sampleRateSelect" class="text-input small">
+            <option value="48000">48000 Hz (Chuẩn Video Premiere)</option>
+            <option value="44100">44100 Hz (Chuẩn CD / Nhạc)</option>
+          </select>
+        </div>
+
+        <div class="setting-item">
+          <label class="section-label">Cookies trình duyệt (cho FB / IG / link cần đăng nhập)</label>
+          <select id="cookiesBrowserSelect" class="text-input small">
+            <option value="none">Không dùng</option>
+            <option value="chrome">Google Chrome</option>
+            <option value="safari">Safari</option>
+            <option value="firefox">Firefox</option>
+            <option value="brave">Brave</option>
+            <option value="edge">Microsoft Edge</option>
+          </select>
+        </div>
+
+        <div class="setting-item">
+          <label class="section-label">Trạng thái Engine</label>
+          <div class="diag-list" id="binaryDiagnostics">Đang kiểm tra...</div>
+        </div>
+      </div>
+
+      <div class="popover-footer">
+        <span class="hint-text">SwiftEdit v1.8.0 • DowStream</span>
+        <button class="primary-btn small" id="saveSettingsBtn" type="button">Lưu cài đặt</button>
+      </div>
+    </aside>
+  </div>
+
+  <script src="./lib/CSInterface.js"></script>
+  <script src="./js/easeCurves.js"></script>
+  <script src="./js/app.js"></script>
+  <script src="./js/toolkitController.js"></script>
+</body>
+</html>

@@ -1,0 +1,1598 @@
+(function () {
+  'use strict';
+
+  var COLOR_SLOTS_KEY = 'dowstream.colorSlots.v1';
+  var MASK_TPL_KEY = 'dowstream.maskTemplate.v1';
+  var MOGRT_TPL_KEY = 'dowstream.mogrtTemplate.v1';
+
+  var appBridge = null;
+  var nodePath = null;
+  var childProcess = null;
+  var mediaEngine = null;
+  var audioAnalysis = null;
+  var hotkeyDaemonProc = null;
+
+  var tkState = {
+    colorSlots: [null, null, null, null, null, null],
+    maskTemplatePath: '',
+    lastBeatPlan: null,
+    capturedCombo: '',
+    hotkeys: [],
+    effectsLoaded: false,
+    duckUndoSnapshot: null,
+    ease: {
+      category: 'Apple',
+      spec: { id: 'spring', name: 'Spring', type: 'spring', damping: 9.19, bounce: 16.03 },
+      samples: 16,
+      properties: ['Position', 'Scale', 'Rotation'],
+      undoSnapshot: null,
+      rawOriginals: {}
+    }
+  };
+
+  function $(id) {
+    return document.getElementById(id);
+  }
+
+  function initNodeModules() {
+    if (!appBridge || !appBridge.hasNode || !appBridge.nodeRequire) return;
+    try {
+      nodePath = appBridge.nodeRequire('path');
+      childProcess = appBridge.nodeRequire('child_process');
+      var root = appBridge.getExtensionRoot();
+      mediaEngine = appBridge.nodeRequire(root ? nodePath.join(root, 'js', 'mediaEngine.js') : './js/mediaEngine.js');
+      audioAnalysis = appBridge.nodeRequire(root ? nodePath.join(root, 'js', 'audioAnalysis.js') : './js/audioAnalysis.js');
+    } catch (_) {}
+  }
+
+  function startNativeHotkeyDaemon() {
+    var badge = $('hotkeyDaemonBadge');
+    if (!appBridge.isCEP || !childProcess || !nodePath) {
+      badge.textContent = 'Simulator Mode (Test phím ngay trên web)';
+      return;
+    }
+    try {
+      var isWin = process.platform === 'win32';
+      var binName = isWin ? 'dowstream-hotkey.exe' : 'dowstream-hotkey';
+      var helperPath = nodePath.join(appBridge.getExtensionRoot(), 'binaries', binName);
+      var fs = appBridge.nodeRequire('fs');
+      if (!fs.existsSync(helperPath)) {
+        badge.textContent = 'Chưa có binary hotkey (' + binName + ')';
+        return;
+      }
+      var spawnHelper = function () {
+        hotkeyDaemonProc = childProcess.spawn(helperPath, [], {
+          detached: false,
+          stdio: 'ignore',
+          windowsHide: true
+        });
+        badge.textContent = '🟢 Đang chạy ngầm cho Premiere';
+      };
+      // Kill any stale helper from previous CEP reload before spawning clean instance
+      if (isWin) {
+        childProcess.execFile('taskkill', ['/F', '/IM', binName], { windowsHide: true }, spawnHelper);
+      } else {
+        childProcess.execFile('pkill', ['-f', 'dowstream-hotkey'], spawnHelper);
+      }
+
+      window.addEventListener('beforeunload', function () {
+        if (hotkeyDaemonProc) {
+          try { hotkeyDaemonProc.kill('SIGTERM'); } catch (_) {}
+        }
+      });
+    } catch (_) {
+      badge.textContent = 'Lỗi khởi tạo Hotkey Helper';
+    }
+  }
+
+  async function callExtendScript(fnName, payloadObj, simLabel) {
+    if (!appBridge.isCEP) {
+      appBridge.addSimulatorAction(simLabel || fnName);
+      appBridge.showToast('[Giả lập Premiere] Đã thực thi: ' + (simLabel || fnName), 'success');
+      return { ok: true, simulated: true };
+    }
+    var argStr = payloadObj !== undefined ? JSON.stringify(JSON.stringify(payloadObj)) : '';
+    var script = fnName + '(' + argStr + ')';
+    var res = await appBridge.evalPremiere(script);
+    if (!res || !res.ok) {
+      appBridge.showToast((res && res.error) || 'Thao tác Premiere thất bại.', 'error');
+    }
+    return res || { ok: false };
+  }
+
+  /* 1. Visual: Zoom, Grid, Blur, Stabilize, Bin Finder */
+  function updateZoomModeUI() {
+    var mode = $('zoomModeSelect').value;
+    $('zoomDurWrap').classList.toggle('hidden', mode !== 'start' && mode !== 'end');
+  }
+
+  async function runZoom(direction, reset) {
+    var opts = {
+      mode: $('zoomModeSelect').value,
+      direction: direction,
+      amountPct: Number($('zoomPctInput').value) || 15,
+      durationSec: Number($('zoomDurInput').value) || 2.5,
+      rotateDeg: Number($('zoomRotInput').value) || 0,
+      keyStyle: $('zoomKeyStyleSelect').value || 'two',
+      reset: Boolean(reset)
+    };
+    var label = reset ? 'Reset Keyframe Zoom/Xoay' : ('Zoom ' + direction.toUpperCase() + ' ' + opts.amountPct + '%');
+    var res = await callExtendScript('dowstreamApplyZoom', opts, label);
+    if (res.ok && !res.simulated) {
+      appBridge.showToast('Đã áp dụng ' + label + ' cho ' + res.updated + ' clip.', 'success');
+    }
+  }
+
+  async function runGrid(rows, cols) {
+    var r = rows || Number($('gridRowsInput').value) || 2;
+    var c = cols || Number($('gridColsInput').value) || 2;
+    var gap = Number($('gridGapInput').value) || 0;
+    var res = await callExtendScript(
+      'dowstreamApplyGridLayout',
+      { rows: r, cols: c, gapPx: gap },
+      'Chia khung ' + r + 'x' + c + (gap ? ' (viền ' + gap + 'px)' : '')
+    );
+    if (res.ok && !res.simulated) {
+      appBridge.showToast('Đã chia đều khung ' + res.grid + ' cho ' + res.arranged + ' clip.', 'success');
+    }
+  }
+
+  async function runVerticalBlur() {
+    var amt = Number($('blurFillAmountInput').value) || 65;
+    var res = await callExtendScript('dowstreamApplyVerticalBlurFill', { blurAmount: amt }, 'Blur nền 2 bên (' + amt + ')');
+    if (res.ok && !res.simulated) {
+      appBridge.showToast('Đã tạo nền Blur 2 bên cho ' + res.processed + ' clip.', 'success');
+    }
+  }
+
+  async function runDropRegion(kind) {
+    var tpl = $('maskTemplateInput').value.trim();
+    localStorage.setItem(MASK_TPL_KEY, tpl);
+    var label = kind === 'blur' ? 'Thả Vùng Blur' : 'Thả Vùng Chỉnh Màu';
+    var res = await callExtendScript('dowstreamDropRegionLayer', { kind: kind, templatePrprojPath: tpl }, label);
+    if (res.ok && !res.simulated) {
+      appBridge.showToast(
+        res.usedTemplate ? ('Đã thả mẫu Mask "' + res.name + '" lên Playhead.') : ('Đã tạo lớp ' + label + ' kèm Crop mềm viền.'),
+        'success'
+      );
+    }
+  }
+
+  async function runSmartStabilize() {
+    var sm = Number($('warpSmoothInput').value) || 50;
+    var res = await callExtendScript('dowstreamSmartStabilize', { smoothness: sm }, 'Chống rung thông minh (Smooth ' + sm + '%)');
+    if (res.ok && !res.simulated) {
+      appBridge.showToast(
+        'Đã gắn chống rung (' + sm + '%): ' + res.directCount + ' clip thường, tự động Nest ' + res.nestedCount + ' clip Slow-mo.',
+        'success'
+      );
+    }
+  }
+
+  async function runFindBinSelectionOnTimeline() {
+    var box = $('auditResultsList');
+    if (!appBridge.isCEP) {
+      box.classList.remove('hidden');
+      box.innerHTML = '<div class="audit-row"><span>[V1] Clip_Tu_Bin.MP4</span><span>00:12.50 → 00:18.00</span></div>';
+      appBridge.showToast('[Giả lập] Đã nhảy tới vị trí clip đang chọn ở Bin!', 'success');
+      return;
+    }
+    var res = await appBridge.evalPremiere('dowstreamFindBinSelectionOnTimeline()');
+    if (!res || !res.ok) {
+      appBridge.showToast((res && res.error) || 'Không tìm thấy clip đang chọn ở Bin.', 'error');
+      return;
+    }
+    box.classList.remove('hidden');
+    box.innerHTML = '';
+    if (!res.matches || !res.matches.length) {
+      box.innerHTML = '<div class="hint-text">Clip "' + res.itemName + '" chưa được kéo vào Sequence hiện tại.</div>';
+      return;
+    }
+    appBridge.showToast('Tìm thấy ' + res.matches.length + ' vị trí của "' + res.itemName + '" — đã nhảy tới vị trí đầu!', 'success');
+    res.matches.forEach(function (m) {
+      var row = document.createElement('div');
+      row.className = 'audit-row';
+      row.innerHTML = '<span>[' + m.track + '] ' + m.name + '</span><span>' + m.startSec + 's → ' + m.endSec + 's</span>';
+      row.addEventListener('click', function () {
+        appBridge.evalPremiere('dowstreamJumpToTime(' + Number(m.startSec) + ')');
+      });
+      box.appendChild(row);
+    });
+  }
+
+  async function runAuditTimeline() {
+    var box = $('auditResultsList');
+    if (!appBridge.isCEP) {
+      box.classList.remove('hidden');
+      box.innerHTML =
+        '<div class="audit-row"><span>[V1] C0012.MP4 (00:08)</span><span>Slow 50% • Chưa chống rung</span></div>' +
+        '<div class="audit-row"><span>[V1] C0015.MP4 (00:24)</span><span>100% • Đã có Warp</span></div>';
+      return;
+    }
+    var res = await appBridge.evalPremiere('dowstreamAuditTimeline()');
+    if (!res || !res.ok) {
+      appBridge.showToast((res && res.error) || 'Không đọc được Timeline.', 'error');
+      return;
+    }
+    box.classList.remove('hidden');
+    box.innerHTML = '';
+    if (!res.items || !res.items.length) {
+      box.innerHTML = '<div class="hint-text">Timeline chưa có clip video nào.</div>';
+      return;
+    }
+    res.items.forEach(function (it) {
+      var row = document.createElement('div');
+      row.className = 'audit-row';
+      var status = (it.speedPct !== 100 ? '⚡ ' + it.speedPct + '% • ' : '') + (it.hasWarp ? '✅ Đã Warp' : '⚪ Chưa Warp');
+      row.innerHTML = '<span>[' + it.track + '] ' + it.name + ' (' + it.startSec + 's)</span><span>' + status + '</span>';
+      row.addEventListener('click', function () {
+        appBridge.evalPremiere('dowstreamJumpToTime(' + Number(it.startSec) + ')');
+      });
+      box.appendChild(row);
+    });
+  }
+
+  /* 2. Color Sync & Dynamic Memory Slots (6 default + Add) */
+  function loadColorSlots() {
+    try {
+      var raw = JSON.parse(localStorage.getItem(COLOR_SLOTS_KEY) || '[]');
+      if (Array.isArray(raw) && raw.length >= 4) {
+        tkState.colorSlots = raw;
+        while (tkState.colorSlots.length < 6) tkState.colorSlots.push(null);
+      }
+    } catch (_) {}
+    renderColorSlots();
+  }
+
+  function getSlotDefaultName(idx) {
+    var defaults = ['Cam Toàn', 'Cam Cận', 'Sân Khấu', 'Ngoại Cảnh', 'Slow-mo', 'Dự Phòng'];
+    return defaults[idx] || ('Mẫu Màu ' + (idx + 1));
+  }
+
+  function renderColorSlots() {
+    var box = $('colorSlotsBox');
+    if (!box) return;
+    box.innerHTML = '';
+    for (var i = 0; i < tkState.colorSlots.length; i++) {
+      var slot = tkState.colorSlots[i];
+      var row = document.createElement('div');
+      row.className = 'slot-item';
+      row.setAttribute('data-slot', String(i));
+
+      var label = document.createElement('span');
+      label.className = 'slot-name';
+      label.textContent = 'Ô ' + (i + 1) + ': ' + getSlotDefaultName(i) + (slot ? (' ✓ [' + slot.clipName + ']') : ' (Trống)');
+
+      var actions = document.createElement('div');
+      actions.className = 'recent-actions';
+
+      var saveBtn = document.createElement('button');
+      saveBtn.className = 'mini-btn slot-save-btn';
+      saveBtn.type = 'button';
+      saveBtn.setAttribute('data-slot', String(i));
+      saveBtn.textContent = 'Lưu';
+
+      var applyBtn = document.createElement('button');
+      applyBtn.className = 'mini-btn slot-apply-btn';
+      applyBtn.type = 'button';
+      applyBtn.setAttribute('data-slot', String(i));
+      applyBtn.textContent = 'Áp màu';
+
+      actions.appendChild(saveBtn);
+      actions.appendChild(applyBtn);
+
+      if (i >= 6) {
+        var delBtn = document.createElement('button');
+        delBtn.className = 'mini-btn slot-del-btn';
+        delBtn.type = 'button';
+        delBtn.setAttribute('data-slot', String(i));
+        delBtn.title = 'Xóa ô màu này';
+        delBtn.textContent = '✕';
+        actions.appendChild(delBtn);
+      }
+
+      row.appendChild(label);
+      row.appendChild(actions);
+      box.appendChild(row);
+    }
+  }
+
+  async function saveColorSlot(idx) {
+    if (!appBridge.isCEP) {
+      tkState.colorSlots[idx] = { clipName: 'Clip_Mau_' + (idx + 1), values: [{ idx: 0, name: 'Exposure', val: 0.5 }] };
+      localStorage.setItem(COLOR_SLOTS_KEY, JSON.stringify(tkState.colorSlots));
+      renderColorSlots();
+      appBridge.showToast('[Giả lập] Đã lưu màu vào Ô ' + (idx + 1), 'success');
+      return;
+    }
+    var res = await appBridge.evalPremiere('dowstreamCaptureColorSlot()');
+    if (!res || !res.ok) {
+      appBridge.showToast((res && res.error) || 'Không lưu được ô màu.', 'error');
+      return;
+    }
+    tkState.colorSlots[idx] = { clipName: res.clipName, values: res.values };
+    localStorage.setItem(COLOR_SLOTS_KEY, JSON.stringify(tkState.colorSlots));
+    renderColorSlots();
+    appBridge.showToast('Đã lưu Lumetri của "' + res.clipName + '" vào Ô ' + (idx + 1), 'success');
+  }
+
+  async function applyColorSlot(idx) {
+    var slot = tkState.colorSlots[idx];
+    if (!slot) {
+      appBridge.showToast('Ô màu ' + (idx + 1) + ' đang trống — hãy bấm Lưu trước.', 'error');
+      return;
+    }
+    var res = await callExtendScript('dowstreamApplyColorSlot', { values: slot.values }, 'Áp Ô Màu ' + (idx + 1));
+    if (res.ok && !res.simulated) {
+      appBridge.showToast('Đã áp màu Ô ' + (idx + 1) + ' cho ' + res.applied + ' clip.', 'success');
+    }
+  }
+
+  /* 3. Beat Detection & Auto-Ducking */
+  async function handleAnalyzeBeats() {
+    var division = Number($('beatDivisionSelect').value) || 2;
+    var sensitivity = Number($('beatSensInput').value) || 0.55;
+    var btn = $('analyzeBeatBtn');
+    btn.disabled = true;
+    btn.textContent = '⏳ Đang dò nhịp...';
+
+    try {
+      var audioInfo;
+      if (appBridge.isCEP) {
+        var fallbackMusicTrack = Number($('duckMusicTrackInput').value) || 2;
+        audioInfo = await appBridge.evalPremiere('dowstreamGetSelectedAudioInfo(' + fallbackMusicTrack + ')');
+        if (!audioInfo || !audioInfo.ok) {
+          throw new Error((audioInfo && audioInfo.error) || 'Hãy chọn clip nhạc trên Timeline.');
+        }
+      } else {
+        var picked = await appBridge.apiCall('/api/browse-file', {});
+        if (!picked || !picked.filePath) {
+          btn.disabled = false;
+          btn.textContent = '🎧 Dò Beat Nhạc Đang Chọn';
+          return;
+        }
+        audioInfo = {
+          ok: true,
+          name: picked.filePath.split('/').pop(),
+          filePath: picked.filePath,
+          clipStartSec: 0,
+          clipEndSec: 99999,
+          inPointSec: 0,
+          outPointSec: 0
+        };
+      }
+
+      var beatRes;
+      if (audioAnalysis && mediaEngine) {
+        var bins = mediaEngine.resolveBinaries(appBridge.getExtensionRoot());
+        beatRes = await audioAnalysis.detectBeatsFromMedia({
+          filePath: audioInfo.filePath,
+          ffmpegPath: bins.ffmpeg,
+          inSec: audioInfo.inPointSec || 0,
+          outSec: audioInfo.outPointSec || 0,
+          division: division,
+          sensitivity: sensitivity
+        });
+      } else {
+        beatRes = await appBridge.apiCall('/api/audio/detect-beats', {
+          filePath: audioInfo.filePath,
+          inSec: audioInfo.inPointSec || 0,
+          outSec: audioInfo.outPointSec || 0,
+          division: division,
+          sensitivity: sensitivity
+        });
+      }
+
+      tkState.lastBeatPlan = {
+        beats: beatRes.beats || [],
+        bpm: beatRes.bpm || 0,
+        clipStartSec: audioInfo.clipStartSec || 0,
+        clipEndSec: audioInfo.clipEndSec || 99999,
+        name: audioInfo.name
+      };
+
+      $('beatSummaryText').textContent =
+        '~' + (beatRes.bpm || '?') + ' BPM • ' + tkState.lastBeatPlan.beats.length + ' markers (' + audioInfo.name + ')';
+      $('beatPreviewBar').classList.remove('hidden');
+    } catch (err) {
+      appBridge.showToast(err.message || 'Phân tích Beat thất bại.', 'error');
+    } finally {
+      btn.disabled = false;
+      btn.textContent = '🎧 Dò Beat Nhạc Đang Chọn';
+    }
+  }
+
+  async function handleInsertBeatMarkers() {
+    if (!tkState.lastBeatPlan || !tkState.lastBeatPlan.beats.length) {
+      appBridge.showToast('Chưa có dữ liệu Beat để chèn.', 'error');
+      return;
+    }
+    var res = await callExtendScript(
+      'dowstreamAddBeatMarkers',
+      {
+        beats: tkState.lastBeatPlan.beats,
+        clipStartSec: tkState.lastBeatPlan.clipStartSec,
+        clipEndSec: tkState.lastBeatPlan.clipEndSec,
+        colorIndex: 0,
+        replaceExisting: true
+      },
+      'Chèn ' + tkState.lastBeatPlan.beats.length + ' Beat Markers (' + tkState.lastBeatPlan.bpm + ' BPM)'
+    );
+    if (res.ok && !res.simulated) {
+      appBridge.showToast('Đã chèn ' + res.added + ' Beat Markers lên Sequence!', 'success');
+    }
+  }
+
+  async function runScanFrameIssues() {
+    var box = $('auditResultsList');
+    if (!appBridge.isCEP) {
+      box.classList.remove('hidden');
+      box.innerHTML = '<div class="audit-row"><span>[V1] Clip_720p.MP4 (00:05)</span><span>Hụt khung 100% → cần 150%</span></div>';
+      appBridge.showToast('[Giả lập] Tìm thấy 1 clip bị hụt khung.', 'info');
+      return;
+    }
+    var res = await appBridge.evalPremiere('dowstreamScanFrameIssues()');
+    if (!res || !res.ok) {
+      appBridge.showToast((res && res.error) || 'Không quét được khung hình.', 'error');
+      return;
+    }
+    box.classList.remove('hidden');
+    box.innerHTML = '';
+    if (!res.issues || !res.issues.length) {
+      box.innerHTML = '<div class="hint-text">✅ Toàn bộ clip đều khớp khung (' + res.seqW + 'x' + res.seqH + ')!</div>';
+      appBridge.showToast('Không có clip nào bị hụt khung hoặc 4K chưa Fit!', 'success');
+      return;
+    }
+    appBridge.showToast('Phát hiện ' + res.issues.length + ' clip lệch khung. Bấm "Tự Sửa Khung" để cân lại!', 'info');
+    res.issues.forEach(function (it) {
+      var row = document.createElement('div');
+      row.className = 'audit-row';
+      var msg = it.issue === 'oversized_4k' ? ('4K ' + it.curScale + '% → Fill ' + it.recommendedScale + '%') : ('Hụt ' + it.curScale + '% → Fill ' + it.recommendedScale + '%');
+      row.innerHTML = '<span>[' + it.track + '] ' + it.name + ' (' + it.startSec + 's)</span><span>' + msg + '</span>';
+      row.addEventListener('click', function () {
+        appBridge.evalPremiere('dowstreamJumpToTime(' + Number(it.startSec) + ')');
+      });
+      box.appendChild(row);
+    });
+  }
+
+  async function runFixFrameIssues() {
+    var res = await callExtendScript('dowstreamFixFrameIssues', {}, 'Tự sửa các clip hụt khung / 4K chưa Fit');
+    if (res.ok && !res.simulated) {
+      appBridge.showToast('✨ Đã tự cân lại Scale cho ' + res.fixed + ' clip bị lệch khung!', 'success');
+      runScanFrameIssues();
+    }
+  }
+
+  async function runRestoreClipAudio() {
+    var trackNum = Number($('restoreAudioTrackInput').value) || 1;
+    var res = await callExtendScript(
+      'dowstreamRestoreClipAudio',
+      { audioTrack: trackNum },
+      'Nhập lại Audio gốc vào Track A' + trackNum
+    );
+    if (res.ok && !res.simulated) {
+      appBridge.showToast('🔊 Đã nhập lại Audio đúng khớp thời gian cho ' + res.restored + ' clip vào A' + trackNum + '!', 'success');
+    }
+  }
+
+  async function runRestoreClipVideo() {
+    var trackNum = Number($('restoreVideoTrackInput').value) || 1;
+    var res = await callExtendScript(
+      'dowstreamRestoreClipVideo',
+      { videoTrack: trackNum },
+      'Nhập lại Video gốc vào Track V' + trackNum
+    );
+    if (res.ok && !res.simulated) {
+      appBridge.showToast('🎬 Đã nhập lại Video đúng khớp thời gian cho ' + res.restored + ' clip vào V' + trackNum + '!', 'success');
+    }
+  }
+
+  async function runStepClip(direction) {
+    var res = await callExtendScript(
+      'dowstreamStepTimelineClip',
+      { direction: direction },
+      direction === 'prev' ? 'Nhảy về clip trước' : 'Nhảy tới clip kế tiếp'
+    );
+    if (res.ok && !res.simulated) {
+      appBridge.showToast('⏭️ [' + res.track + '] ' + res.name + ' (' + res.index + '/' + res.total + ')', 'info');
+    }
+  }
+
+  async function runStabilizeAndNext() {
+    var sm = Number($('warpSmoothInput').value) || 50;
+    var res = await callExtendScript('dowstreamSmartStabilize', { smoothness: sm }, 'Chống rung & nhảy tiếp');
+    if (res.ok && !res.simulated) {
+      var stepRes = await appBridge.evalPremiere('dowstreamStepTimelineClip(' + JSON.stringify(JSON.stringify({ direction: 'next' })) + ')');
+      if (stepRes && stepRes.ok) {
+        appBridge.showToast('🛡️ Đã chống rung xong → nhảy tới [' + stepRes.track + '] ' + stepRes.name + ' (' + stepRes.index + '/' + stepRes.total + ')', 'success');
+      } else {
+        appBridge.showToast('🛡️ Đã chống rung clip hiện tại!', 'success');
+      }
+    }
+  }
+
+  function renderLowerThirdPng(preset, mainText, subText) {
+    var canvas = document.createElement('canvas');
+    canvas.width = 1920;
+    canvas.height = 1080;
+    var ctx = canvas.getContext('2d');
+    ctx.clearRect(0, 0, 1920, 1080);
+
+    var title = (mainText || '').trim() || 'TIÊU ĐỀ CHÍNH';
+    var sub = (subText || '').trim();
+
+    if (preset === 'center_cinematic') {
+      ctx.fillStyle = 'rgba(0, 0, 0, 0.35)';
+      ctx.fillRect(0, 440, 1920, 200);
+      ctx.textAlign = 'center';
+      ctx.fillStyle = '#ffffff';
+      ctx.font = '700 72px -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif';
+      ctx.fillText(title.toUpperCase(), 960, sub ? 525 : 560);
+      if (sub) {
+        ctx.fillStyle = '#facc15';
+        ctx.font = '500 34px -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif';
+        ctx.fillText(sub, 960, 595);
+      }
+    } else if (preset === 'lower_glass') {
+      var bx = 110;
+      var by = 820;
+      var bw = Math.max(460, Math.min(1150, Math.max(title.length * 32, sub.length * 22) + 120));
+      var bh = sub ? 148 : 104;
+      ctx.fillStyle = 'rgba(15, 23, 42, 0.82)';
+      ctx.strokeStyle = 'rgba(96, 165, 250, 0.7)';
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.roundRect ? ctx.roundRect(bx, by, bw, bh, 16) : ctx.rect(bx, by, bw, bh);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = '#3b82f6';
+      ctx.fillRect(bx + 22, by + 22, 8, bh - 44);
+      ctx.textAlign = 'left';
+      ctx.fillStyle = '#ffffff';
+      ctx.font = '700 46px -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif';
+      ctx.fillText(title, bx + 52, by + 68);
+      if (sub) {
+        ctx.fillStyle = '#93c5fd';
+        ctx.font = '500 28px -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif';
+        ctx.fillText(sub, bx + 52, by + 118);
+      }
+    } else {
+      var gx = 110;
+      var gy = 830;
+      var gw = Math.max(440, Math.min(1150, Math.max(title.length * 32, sub.length * 22) + 110));
+      var gh = sub ? 140 : 96;
+      ctx.fillStyle = 'rgba(17, 17, 20, 0.88)';
+      ctx.fillRect(gx, gy, gw, gh);
+      ctx.fillStyle = '#facc15';
+      ctx.fillRect(gx, gy, 12, gh);
+      ctx.textAlign = 'left';
+      ctx.fillStyle = '#ffffff';
+      ctx.font = '700 46px -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif';
+      ctx.fillText(title, gx + 36, gy + 64);
+      if (sub) {
+        ctx.fillStyle = '#e5e7eb';
+        ctx.font = '500 27px -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif';
+        ctx.fillText(sub, gx + 36, gy + 112);
+      }
+    }
+
+    var dataUrl = canvas.toDataURL('image/png');
+    return Buffer.from(dataUrl.replace(/^data:image\/png;base64,/, ''), 'base64');
+  }
+
+  async function runInsertTitleOrMogrt() {
+    var preset = $('titlePresetSelect').value;
+    var mainText = $('titleMainInput').value.trim();
+    var subText = $('titleSubInput').value.trim();
+    var durSec = Math.max(1, Number($('titleDurInput').value) || 4);
+    var mogrtPath = $('mogrtPathInput').value.trim();
+    localStorage.setItem(MOGRT_TPL_KEY, mogrtPath);
+
+    if (!appBridge.isCEP) {
+      appBridge.addSimulatorAction('Chèn Khung chữ "' + (mainText || preset) + '" (' + durSec + 's)');
+      appBridge.showToast('[Giả lập] Đã chèn Khung chữ tại Playhead.', 'success');
+      return;
+    }
+
+    var pngPath = '';
+    if (!mogrtPath) {
+      var fs = appBridge.nodeRequire('fs');
+      var os = appBridge.nodeRequire('os');
+      var outDir = nodePath.join(os.homedir(), process.platform === 'win32' ? 'Videos' : 'Movies', 'SwiftEdit', 'Graphics');
+      fs.mkdirSync(outDir, { recursive: true });
+      pngPath = nodePath.join(outDir, 'LowerThird_' + preset + '_' + Date.now() + '.png');
+      fs.writeFileSync(pngPath, renderLowerThirdPng(preset, mainText, subText));
+    }
+
+    var res = await callExtendScript(
+      'dowstreamInsertLowerThirdOrMogrt',
+      {
+        mogrtPath: mogrtPath,
+        pngPath: pngPath,
+        titleText: mainText,
+        subText: subText,
+        durationSec: durSec
+      },
+      'Chèn Khung chữ / Lower Third'
+    );
+    if (res.ok && !res.simulated) {
+      appBridge.showToast('🏷️ Đã chèn Khung chữ lên Track ' + res.track + ' ngay tại Playhead!', 'success');
+    }
+  }
+
+  async function handleSilenceJumpCut() {
+    var noiseDb = Number($('silNoiseDbInput').value);
+    if (!isFinite(noiseDb)) noiseDb = -32;
+    var minSil = Math.max(0.15, Number($('silMinDurInput').value) || 0.45);
+    var padding = Math.max(0.02, Number($('silPaddingInput').value) || 0.15);
+    var useWindFilter = $('silWindFilterCheck').checked;
+    var doRipple = $('silRippleCheck').checked;
+
+    if (!appBridge.isCEP) {
+      appBridge.addSimulatorAction('Cắt khoảng lặng (' + noiseDb + 'dB, lặng ' + minSil + 's, biên ' + padding + 's)');
+      appBridge.showToast('[Giả lập] Đã cắt khoảng lặng & dồn khít clip thoại!', 'success');
+      return;
+    }
+
+    var btn = $('applyJumpCutBtn');
+    btn.disabled = true;
+    btn.textContent = '⏳ Đang dò & cắt...';
+
+    try {
+      var info = await appBridge.evalPremiere('dowstreamGetSelectedClipForSilence()');
+      if (!info || !info.ok || !info.filePath) {
+        throw new Error((info && info.error) || 'Hãy chọn 1 clip thoại trên Timeline.');
+      }
+      var bins = mediaEngine.resolveBinaries(appBridge.getExtensionRoot());
+      var detected = await audioAnalysis.detectSpeechSegments({
+        filePath: info.filePath,
+        ffmpegPath: bins.ffmpeg,
+        inSec: info.inPointSec || 0,
+        outSec: info.outPointSec || 0,
+        noiseDb: noiseDb,
+        minSilenceSec: minSil,
+        paddingSec: padding,
+        highpassHz: useWindFilter ? 90 : 0
+      });
+
+      var res = await appBridge.evalPremiere(
+        'dowstreamApplyJumpCutSegments(' + JSON.stringify(JSON.stringify({
+          keepSegments: detected.segments || [],
+          clipStartSec: info.clipStartSec,
+          clipEndSec: info.clipEndSec,
+          isAudio: info.isAudio,
+          trackIndex: info.trackIndex,
+          rippleDelete: doRipple,
+          applyCleanup: useWindFilter
+        })) + ')'
+      );
+      if (!res || !res.ok) {
+        throw new Error((res && res.error) || 'Cắt khoảng lặng thất bại.');
+      }
+      appBridge.showToast(
+        '✂️ Đã cắt bỏ ' + res.removedSilences + ' khoảng lặng, giữ lại ' + res.keptSegments + ' đoạn thoại!',
+        'success'
+      );
+    } catch (err) {
+      appBridge.showToast(err.message || 'Cắt khoảng lặng thất bại.', 'error');
+    } finally {
+      btn.disabled = false;
+      btn.textContent = '✂️ Cắt Khoảng Lặng Clip Chọn';
+    }
+  }
+
+  async function handleVoiceCleanup() {
+    var res = await callExtendScript('dowstreamApplyVoiceCleanup', {}, 'Lọc gió 90Hz + DeNoise cho clip đang chọn');
+    if (res.ok && !res.simulated) {
+      appBridge.showToast('🌬️ Đã gắn Highpass 90Hz + DeNoise cho ' + res.cleaned + ' clip Audio!', 'success');
+    }
+  }
+
+  async function handleNormalizeTrackLevels() {
+    var vTrack = Number($('normVoiceTrackInput').value) || 1;
+    var vDb = Number($('normVoiceDbInput').value);
+    if (!isFinite(vDb)) vDb = -6;
+    var mTrack = Number($('normMusicTrackInput').value) || 2;
+    var mDb = Number($('normMusicDbInput').value);
+    if (!isFinite(mDb)) mDb = -18;
+    var mode = $('normModeSelect').value;
+
+    if (!appBridge.isCEP) {
+      appBridge.addSimulatorAction('Chuẩn hóa âm lượng Voice A' + vTrack + ' (' + vDb + 'dB) & Nhạc A' + mTrack + ' (' + mDb + 'dB)');
+      appBridge.showToast('[Giả lập] Đã chuẩn hóa âm lượng Voice & Nhạc!', 'success');
+      return;
+    }
+
+    var btn = $('applyNormalizeBtn');
+    btn.disabled = true;
+    btn.textContent = '⏳ Đang đo & cân bằng...';
+
+    try {
+      var perVoiceDb = {};
+      if (mode === 'measure') {
+        var bins = mediaEngine.resolveBinaries(appBridge.getExtensionRoot());
+        var vInfo = await appBridge.evalPremiere('dowstreamGetTrackClipsMedia(' + vTrack + ')');
+        if (vInfo && vInfo.ok && vInfo.clips) {
+          for (var i = 0; i < vInfo.clips.length; i++) {
+            var vc = vInfo.clips[i];
+            if (!vc.filePath) continue;
+            var stats = await audioAnalysis.measureAudioMeanDb({
+              filePath: vc.filePath,
+              ffmpegPath: bins.ffmpeg,
+              inSec: vc.inPointSec || 0,
+              outSec: vc.outPointSec || 0
+            });
+            var delta = vDb - (stats.meanDb || -18);
+            perVoiceDb[String(vc.clipIndex)] = Math.max(-18, Math.min(12, Number(delta.toFixed(1))));
+          }
+        }
+      }
+
+      var r1 = await appBridge.evalPremiere(
+        'dowstreamApplyTrackLevels(' + JSON.stringify(JSON.stringify({
+          trackNumber: vTrack,
+          targetDb: vDb,
+          perClipDb: perVoiceDb
+        })) + ')'
+      );
+      var r2 = await appBridge.evalPremiere(
+        'dowstreamApplyTrackLevels(' + JSON.stringify(JSON.stringify({
+          trackNumber: mTrack,
+          targetDb: mDb
+        })) + ')'
+      );
+
+      var total = ((r1 && r1.updated) || 0) + ((r2 && r2.updated) || 0);
+      appBridge.showToast('🎚️ Đã cân bằng âm lượng cho ' + total + ' clip trên A' + vTrack + ' & A' + mTrack + '!', 'success');
+    } catch (err) {
+      appBridge.showToast(err.message || 'Chuẩn hóa âm lượng thất bại.', 'error');
+    } finally {
+      btn.disabled = false;
+      btn.textContent = '🎚️ Cân Đều Âm Lượng Voice & Nhạc';
+    }
+  }
+
+  async function handleUndoAutoDucking() {
+    if (!tkState.duckUndoSnapshot) return;
+    var res = await appBridge.evalPremiere(
+      'dowstreamRestoreDuckSnapshot(' + JSON.stringify(JSON.stringify(tkState.duckUndoSnapshot)) + ')'
+    );
+    if (res && res.ok) {
+      tkState.duckUndoSnapshot = null;
+      $('undoAutoDuckBtn').classList.add('hidden');
+      appBridge.showToast('↺ Đã hoàn tác keyframe giảm nhạc về trạng thái trước đó!', 'success');
+    } else {
+      appBridge.showToast((res && res.error) || 'Không thể hoàn tác giảm nhạc.', 'error');
+    }
+  }
+
+  async function handleAutoDucking() {
+    var voiceTrack = Number($('duckVoiceTrackInput').value) || 1;
+    var musicTrack = Number($('duckMusicTrackInput').value) || 2;
+    var selectedOnly = $('duckSelectedOnlyCheck') ? $('duckSelectedOnlyCheck').checked : true;
+    var baseDb = Number($('duckBaseDbInput').value);
+    if (!isFinite(baseDb)) baseDb = 0;
+    var duckDb = Number($('duckDbInput').value);
+    if (!isFinite(duckDb)) duckDb = -12;
+    var fadeSec = Math.max(0.08, Number($('duckFadeInput').value) || 1);
+    var fadeKeys = Math.max(2, Math.min(6, Math.round(Number($('duckFadeKeysInput').value) || 3)));
+    var voiceAlign = $('duckAlignSelect') ? $('duckAlignSelect').value : 'center';
+    var mode = $('duckModeSelect').value;
+
+    var btn = $('applyAutoDuckBtn');
+    btn.disabled = true;
+    btn.textContent = '⏳ Đang xử lý Ducking...';
+
+    try {
+      var customIntervals = [];
+      if (mode === 'waveform' && appBridge.isCEP) {
+        var vInfo = await appBridge.evalPremiere('dowstreamGetVoiceTrackMedia(' + voiceTrack + ')');
+        if (!vInfo || !vInfo.ok || !vInfo.clips || !vInfo.clips.length) {
+          throw new Error((vInfo && vInfo.error) || 'Không tìm thấy clip trên Track Voice A' + voiceTrack);
+        }
+        var bins = mediaEngine.resolveBinaries(appBridge.getExtensionRoot());
+        for (var i = 0; i < vInfo.clips.length; i++) {
+          var vc = vInfo.clips[i];
+          if (!vc.filePath) continue;
+          var sp = await audioAnalysis.detectSpeechSegments({
+            filePath: vc.filePath,
+            ffmpegPath: bins.ffmpeg,
+            inSec: vc.inPointSec || 0,
+            outSec: vc.outPointSec || 0
+          });
+          (sp.segments || []).forEach(function (seg) {
+            customIntervals.push({
+              start: vc.clipStartSec + seg.start,
+              end: Math.min(vc.clipEndSec, vc.clipStartSec + seg.end)
+            });
+          });
+        }
+      }
+
+      var res = await callExtendScript(
+        'dowstreamApplyAutoDucking',
+        {
+          voiceTrack: voiceTrack,
+          musicTrack: musicTrack,
+          selectedOnly: selectedOnly,
+          baseDb: baseDb,
+          duckDb: duckDb,
+          fadeSec: fadeSec,
+          fadeKeys: fadeKeys,
+          voiceAlign: voiceAlign,
+          customIntervals: customIntervals
+        },
+        'Auto-Ducking (' + (selectedOnly ? 'Clip chọn' : ('Track A' + musicTrack)) + ': ' + baseDb + 'dB → ' + duckDb + 'dB)'
+      );
+      if (res.ok && !res.simulated) {
+        if (res.snapshot && res.snapshot.length) {
+          tkState.duckUndoSnapshot = res.snapshot;
+          $('undoAutoDuckBtn').classList.remove('hidden');
+        }
+        appBridge.showToast(
+          'Đã tạo keyframe hạ nhạc (' + baseDb + 'dB ↔ ' + duckDb + 'dB, ' + fadeKeys + ' neo) cho ' + res.duckedClips + ' clip nhạc (' + res.segmentsCount + ' đoạn thoại)!',
+          'success'
+        );
+      }
+    } catch (err) {
+      appBridge.showToast(err.message || 'Auto-Ducking thất bại.', 'error');
+    } finally {
+      btn.disabled = false;
+      btn.textContent = 'Tự Động Hạ Nhạc Khi Có Tiếng Nói';
+    }
+  }
+
+  /* 4. Hotkeys & Premiere .kys Conflict Checker */
+  function keyEventToCombo(e) {
+    if (['Meta', 'Control', 'Alt', 'Shift'].includes(e.key)) return '';
+    var mods = [];
+    if (e.metaKey) mods.push('Cmd');
+    if (e.ctrlKey) mods.push('Ctrl');
+    if (e.altKey) mods.push('Alt');
+    if (e.shiftKey) mods.push('Shift');
+
+    var code = String(e.code || '');
+    var key = '';
+    if (/^Key([A-Z])$/.test(code)) key = code.slice(3);
+    else if (/^Digit([0-9])$/.test(code)) key = code.slice(5);
+    else if (/^F(\d{1,2})$/.test(code)) key = code.toUpperCase();
+    else if (code === 'Space') key = 'Space';
+    else if (e.key === ' ') key = 'Space';
+    else if (/^F\d{1,2}$/i.test(e.key)) key = e.key.toUpperCase();
+    else if (e.key && e.key.length === 1) key = e.key.toUpperCase();
+
+    if (!key) return '';
+    return mods.concat([key]).join('+');
+  }
+
+  async function checkComboConflict(combo) {
+    var box = $('hotkeyConflictStatus');
+    if (!combo) {
+      box.classList.add('hidden');
+      return;
+    }
+    var res = audioAnalysis
+      ? audioAnalysis.checkPremiereShortcutConflicts(combo)
+      : await appBridge.apiCall('/api/hotkeys/check', { combo: combo });
+
+    box.classList.remove('hidden');
+    if (res.conflict) {
+      box.className = 'conflict-status warn';
+      box.textContent = '⚠️ Phím "' + res.combo + '" đang trùng với lệnh "' + res.commandName + '" (' + res.source + '). Vẫn có thể gán đè nếu muốn.';
+    } else {
+      box.className = 'conflict-status ok';
+      box.textContent = '✅ Phím "' + res.combo + '" đang trống trong Premiere Pro — an toàn để gán!';
+    }
+  }
+
+  async function refreshHotkeysList() {
+    if (audioAnalysis) {
+      tkState.hotkeys = audioAnalysis.loadHotkeys();
+    } else {
+      try {
+        var r = await fetch('/api/hotkeys');
+        var d = await r.json();
+        tkState.hotkeys = d.bindings || [];
+      } catch (_) {
+        tkState.hotkeys = [];
+      }
+    }
+    renderHotkeysList();
+  }
+
+  async function persistHotkeys(nextList) {
+    if (audioAnalysis) {
+      tkState.hotkeys = audioAnalysis.saveHotkeys(nextList);
+    } else {
+      var res = await appBridge.apiCall('/api/hotkeys/save', { bindings: nextList });
+      tkState.hotkeys = res.bindings || [];
+    }
+    renderHotkeysList();
+  }
+
+  function renderHotkeysList() {
+    var box = $('hotkeysListBox');
+    box.innerHTML = '';
+    if (!tkState.hotkeys.length) {
+      box.innerHTML = '<div class="hint-text">Chưa gán phím tắt nhanh nào. Thử gán F2 → Chống rung thông minh!</div>';
+      return;
+    }
+
+    tkState.hotkeys.forEach(function (hk) {
+      var row = document.createElement('div');
+      row.className = 'slot-item';
+      var title = document.createElement('span');
+      title.className = 'slot-name';
+      title.innerHTML = '<strong>[' + hk.combo + ']</strong> → ' + (hk.label || hk.action);
+
+      var actions = document.createElement('div');
+      actions.className = 'recent-actions';
+
+      var runBtn = document.createElement('button');
+      runBtn.className = 'mini-btn';
+      runBtn.type = 'button';
+      runBtn.textContent = '▶ Thử';
+      runBtn.addEventListener('click', function () {
+        executeHotkeyAction(hk.action, hk.label);
+      });
+
+      var delBtn = document.createElement('button');
+      delBtn.className = 'mini-btn';
+      delBtn.type = 'button';
+      delBtn.textContent = '✕';
+      delBtn.addEventListener('click', function () {
+        var filtered = tkState.hotkeys.filter(function (x) { return x.id !== hk.id; });
+        persistHotkeys(filtered);
+      });
+
+      actions.appendChild(runBtn);
+      actions.appendChild(delBtn);
+      row.appendChild(title);
+      row.appendChild(actions);
+      box.appendChild(row);
+    });
+  }
+
+  async function executeHotkeyAction(actionSpec, label) {
+    var parts = String(actionSpec || '').split(':');
+    var kind = parts[0];
+    var target = parts.slice(1).join(':');
+
+    if (kind === 'tool') {
+      if (target === 'smartStabilize') return runSmartStabilize();
+      if (target === 'stabilizeAndNext') return runStabilizeAndNext();
+      if (target === 'stepNextClip') return runStepClip('next');
+      if (target === 'zoomIn') return runZoom('in', false);
+      if (target === 'zoomOut') return runZoom('out', false);
+      if (target === 'syncColor') {
+        var rSync = await callExtendScript('dowstreamSyncColorBySource', { fromPlayheadOnly: false }, 'Đồng bộ màu cùng Source');
+        if (rSync.ok && !rSync.simulated) appBridge.showToast('Đã đồng bộ màu cho ' + rSync.synced + ' mảnh cắt!', 'success');
+        return;
+      }
+      if (target === 'grid2x2') return runGrid(2, 2);
+      if (target === 'verticalBlur') return runVerticalBlur();
+      if (target === 'dropBlurRegion') return runDropRegion('blur');
+      if (target === 'closeGaps') {
+        var rGaps = await callExtendScript('dowstreamCloseAllGaps', {}, 'Dồn khít khoảng trống');
+        if (rGaps.ok && !rGaps.simulated) appBridge.showToast('Đã dồn khít ' + rGaps.movedClips + ' clip.', 'success');
+        return;
+      }
+      if (target === 'dropAdj') return callExtendScript('dowstreamDropAdjustmentLayer', {}, 'Thả Adjustment Layer');
+    }
+
+    var res = await callExtendScript(
+      'dowstreamApplyNamedEffectOrTransition',
+      { category: kind, name: target },
+      label || (kind + ': ' + target)
+    );
+    if (res.ok && !res.simulated) {
+      appBridge.showToast('⚡ Đã gắn "' + res.name + '" cho ' + res.applied + ' clip!', 'success');
+    }
+  }
+
+  async function loadInstalledPremiereEffectsOnce() {
+    if (tkState.effectsLoaded || !appBridge.isCEP) return;
+    tkState.effectsLoaded = true;
+    var res = await appBridge.evalPremiere('dowstreamListAvailableEffects()');
+    if (!res || !res.ok) return;
+
+    var select = $('hotkeyActionSelect');
+    var appendGroup = function (label, category, names) {
+      if (!names || !names.length) return;
+      var grp = document.createElement('optgroup');
+      grp.label = label;
+      names.slice(0, 120).forEach(function (n) {
+        if (!n) return;
+        var opt = document.createElement('option');
+        opt.value = category + ':' + n;
+        opt.textContent = n;
+        grp.appendChild(opt);
+      });
+      select.appendChild(grp);
+    };
+
+    appendGroup('Tất cả Video Effects trên máy', 'videoEffect', res.videoEffects);
+    appendGroup('Tất cả Audio Effects trên máy', 'audioEffect', res.audioEffects);
+  }
+
+  function bindToolkitEvents() {
+    // Subtabs
+    $('toolkitSubtabs').addEventListener('click', function (e) {
+      var btn = e.target.closest('.subtab-btn');
+      if (!btn) return;
+      var sub = btn.getAttribute('data-subtab');
+      document.querySelectorAll('#toolkitSubtabs .subtab-btn').forEach(function (b) { b.classList.remove('active'); });
+      document.querySelectorAll('.toolkit-pane').forEach(function (p) { p.classList.remove('active'); });
+      btn.classList.add('active');
+      $('subtab-' + sub).classList.add('active');
+      if (sub === 'hotkeys') loadInstalledPremiereEffectsOnce();
+    });
+
+    // Zoom
+    updateZoomModeUI();
+    $('zoomModeSelect').addEventListener('change', updateZoomModeUI);
+    $('applyZoomInBtn').addEventListener('click', function () { runZoom('in', false); });
+    $('applyZoomOutBtn').addEventListener('click', function () { runZoom('out', false); });
+    $('resetZoomBtn').addEventListener('click', function () { runZoom('in', true); });
+
+    // Grid
+    $('gridPresetPills').addEventListener('click', function (e) {
+      var pill = e.target.closest('.pill');
+      if (!pill) return;
+      $('gridPresetPills').querySelectorAll('.pill').forEach(function (el) { el.classList.remove('active'); });
+      pill.classList.add('active');
+      var parts = pill.getAttribute('data-grid').split('x');
+      $('gridRowsInput').value = parts[0];
+      $('gridColsInput').value = parts[1];
+    });
+    $('applyGridBtn').addEventListener('click', function () { runGrid(); });
+
+    // Blur & Region
+    $('applyVerticalBlurBtn').addEventListener('click', runVerticalBlur);
+    $('dropBlurRegionBtn').addEventListener('click', function () { runDropRegion('blur'); });
+    $('dropColorRegionBtn').addEventListener('click', function () { runDropRegion('lumetri'); });
+    $('browseMaskTemplateBtn').addEventListener('click', async function () {
+      if (appBridge.hasNode && appBridge.pickFileOrFolder) {
+        appBridge.pickFileOrFolder({ mode: 'file', prompt: 'Chọn file MaskMau.prproj chứa sẵn Mask 2026' }, function (picked) {
+          if (picked) {
+            $('maskTemplateInput').value = picked;
+            localStorage.setItem(MASK_TPL_KEY, picked);
+          }
+        });
+      } else {
+        var r = await appBridge.apiCall('/api/browse-file', {});
+        if (r && r.filePath) {
+          $('maskTemplateInput').value = r.filePath;
+          localStorage.setItem(MASK_TPL_KEY, r.filePath);
+        }
+      }
+    });
+
+    // Stabilize, Audit, Bin Finder, Gaps, Adj
+    $('smartStabilizeBtn').addEventListener('click', runSmartStabilize);
+    $('auditTimelineBtn').addEventListener('click', runAuditTimeline);
+    $('findBinClipBtn').addEventListener('click', runFindBinSelectionOnTimeline);
+    $('closeGapsBtn').addEventListener('click', async function () {
+      var res = await callExtendScript('dowstreamCloseAllGaps', {}, 'Dồn khít khoảng trống Timeline');
+      if (res.ok && !res.simulated) {
+        appBridge.showToast('Đã dồn khít ' + res.movedClips + ' clip trên Timeline.', 'success');
+      }
+    });
+    $('dropAdjLayerBtn').addEventListener('click', async function () {
+      var res = await callExtendScript('dowstreamDropAdjustmentLayer', {}, 'Thả Adjustment Layer');
+      if (res.ok && !res.simulated) {
+        appBridge.showToast('Đã thả "' + res.name + '" ngay tại Playhead!', 'success');
+      }
+    });
+
+    // Color Sync & Slots
+    $('syncColorSourceBtn').addEventListener('click', async function () {
+      var fromPh = $('syncFromPlayheadCheck').checked;
+      var res = await callExtendScript('dowstreamSyncColorBySource', { fromPlayheadOnly: fromPh }, 'Đồng bộ màu cùng Source');
+      if (res.ok && !res.simulated) {
+        appBridge.showToast('Đã đồng bộ Lumetri của "' + res.sourceName + '" cho ' + res.synced + ' mảnh cắt!', 'success');
+      }
+    });
+    $('autoLabelSourceBtn').addEventListener('click', async function () {
+      var res = await callExtendScript('dowstreamAutoLabelBySource', {}, 'Tô màu Label theo Source');
+      if (res.ok && !res.simulated) {
+        appBridge.showToast('Đã phân màu Label cho ' + res.sourcesLabeled + ' file video gốc!', 'success');
+      }
+    });
+    $('colorSlotsBox').addEventListener('click', function (e) {
+      var saveBtn = e.target.closest('.slot-save-btn');
+      if (saveBtn) return saveColorSlot(Number(saveBtn.getAttribute('data-slot')));
+      var applyBtn = e.target.closest('.slot-apply-btn');
+      if (applyBtn) return applyColorSlot(Number(applyBtn.getAttribute('data-slot')));
+      var delBtn = e.target.closest('.slot-del-btn');
+      if (delBtn) {
+        var delIdx = Number(delBtn.getAttribute('data-slot'));
+        tkState.colorSlots.splice(delIdx, 1);
+        localStorage.setItem(COLOR_SLOTS_KEY, JSON.stringify(tkState.colorSlots));
+        renderColorSlots();
+      }
+    });
+    if ($('addColorSlotBtn')) {
+      $('addColorSlotBtn').addEventListener('click', function () {
+        tkState.colorSlots.push(null);
+        localStorage.setItem(COLOR_SLOTS_KEY, JSON.stringify(tkState.colorSlots));
+        renderColorSlots();
+      });
+    }
+
+    // Beat & Auto-Ducking
+    $('analyzeBeatBtn').addEventListener('click', handleAnalyzeBeats);
+    $('insertBeatMarkersBtn').addEventListener('click', handleInsertBeatMarkers);
+    $('razorAtBeatsBtn').addEventListener('click', async function () {
+      var res = await callExtendScript('dowstreamRazorAtBeatMarkers', { videoTrack: 1 }, 'Cắt Razor V1 theo Beat');
+      if (res.ok && !res.simulated) {
+        appBridge.showToast('Đã cắt ' + res.cuts + ' điểm theo Beat trên V1!', 'success');
+      }
+    });
+    $('clearBeatMarkersBtn').addEventListener('click', async function () {
+      var res = await callExtendScript('dowstreamClearBeatMarkers', {}, 'Xóa riêng Marker Beat');
+      $('beatPreviewBar').classList.add('hidden');
+      if (res.ok && !res.simulated) {
+        appBridge.showToast('Đã xóa ' + res.removed + ' Marker Beat (giữ nguyên các marker khác).', 'success');
+      }
+    });
+    $('applyAutoDuckBtn').addEventListener('click', handleAutoDucking);
+    $('undoAutoDuckBtn').addEventListener('click', handleUndoAutoDucking);
+    $('scanFrameIssuesBtn').addEventListener('click', runScanFrameIssues);
+    $('fixFrameIssuesBtn').addEventListener('click', runFixFrameIssues);
+    $('restoreClipAudioBtn').addEventListener('click', runRestoreClipAudio);
+    $('restoreClipVideoBtn').addEventListener('click', runRestoreClipVideo);
+    $('stepPrevClipBtn').addEventListener('click', function () { runStepClip('prev'); });
+    $('stepNextClipBtn').addEventListener('click', function () { runStepClip('next'); });
+    $('stabilizeAndNextBtn').addEventListener('click', runStabilizeAndNext);
+    $('insertTitleBtn').addEventListener('click', runInsertTitleOrMogrt);
+    $('browseMogrtBtn').addEventListener('click', async function () {
+      if (appBridge.hasNode && appBridge.pickFileOrFolder) {
+        appBridge.pickFileOrFolder({ mode: 'file', prompt: 'Chọn file .mogrt mẫu' }, function (picked) {
+          if (picked) {
+            $('mogrtPathInput').value = picked;
+            localStorage.setItem(MOGRT_TPL_KEY, picked);
+          }
+        });
+      } else {
+        var r = await appBridge.apiCall('/api/browse-file', {});
+        if (r && r.filePath) {
+          $('mogrtPathInput').value = r.filePath;
+          localStorage.setItem(MOGRT_TPL_KEY, r.filePath);
+        }
+      }
+    });
+    $('applyJumpCutBtn').addEventListener('click', handleSilenceJumpCut);
+    $('applyVoiceCleanBtn').addEventListener('click', handleVoiceCleanup);
+    $('applyNormalizeBtn').addEventListener('click', handleNormalizeTrackLevels);
+
+    // Hotkey Capture & Registration
+    var hkInput = $('hotkeyCaptureInput');
+    hkInput.addEventListener('keydown', function (e) {
+      e.preventDefault();
+      e.stopPropagation();
+      var combo = keyEventToCombo(e);
+      if (!combo) return;
+      tkState.capturedCombo = combo;
+      hkInput.value = combo;
+      checkComboConflict(combo);
+    });
+
+    $('addHotkeyBtn').addEventListener('click', async function () {
+      if (!tkState.capturedCombo) {
+        appBridge.showToast('Hãy click vào ô phím và nhấn phím muốn gán trước (VD: F2).', 'error');
+        return;
+      }
+      var sel = $('hotkeyActionSelect');
+      var action = sel.value;
+      var label = sel.options[sel.selectedIndex].text;
+      var next = tkState.hotkeys.filter(function (x) { return x.combo !== tkState.capturedCombo; });
+      next.unshift({
+        id: 'hk_' + Date.now(),
+        combo: tkState.capturedCombo,
+        action: action,
+        label: label
+      });
+      await persistHotkeys(next);
+      appBridge.showToast('Đã gán phím [' + tkState.capturedCombo + '] → ' + label, 'success');
+    });
+
+    // Also listen for bound hotkeys inside Simulator / focused panel
+    document.addEventListener('keydown', function (e) {
+      var tag = (e.target && e.target.tagName) ? e.target.tagName.toLowerCase() : '';
+      if (tag === 'input' || tag === 'textarea' || tag === 'select') return;
+      var combo = keyEventToCombo(e);
+      if (!combo) return;
+      var matched = tkState.hotkeys.find(function (x) { return x.combo === combo; });
+      if (matched) {
+        e.preventDefault();
+        executeHotkeyAction(matched.action, matched.label);
+      }
+    });
+  }
+
+  window.DowStreamToolkit = {
+    onExternalHotkeyFired: function (payload) {
+      var matched = tkState.hotkeys.find(function (x) {
+        return x.id === payload.id || x.combo === payload.combo;
+      });
+      if (matched) {
+        executeHotkeyAction(matched.action, matched.label);
+      }
+    }
+  };
+
+  /* 5. EaseFlow Clone Controller */
+  function renderEaseFlowGraph() {
+    var easeLib = window.DowStreamEase;
+    if (!easeLib) return;
+    var spec = tkState.ease.spec;
+    $('easeFormulaLabel').textContent = easeLib.formatSpecLabel(spec);
+    $('easeCurvePath').setAttribute('d', easeLib.buildSvgPath(spec, 280, 140, 20, 25));
+
+    var isSpring = spec.type === 'spring';
+    $('easeModeBezierBtn').classList.toggle('active', !isSpring);
+    $('easeModeSpringBtn').classList.toggle('active', isSpring);
+    $('easeSpringSliders').classList.toggle('hidden', !isSpring);
+
+    var h1 = $('easeHandle1');
+    var h2 = $('easeHandle2');
+    var l1 = $('easeHandleLine1');
+    var l2 = $('easeHandleLine2');
+    h1.classList.toggle('hidden', isSpring);
+    h2.classList.toggle('hidden', isSpring);
+    l1.classList.toggle('hidden', isSpring);
+    l2.classList.toggle('hidden', isSpring);
+
+    if (!isSpring) {
+      var p = spec.p || [0.25, 0.1, 0.25, 1.0];
+      var hx1 = 20 + p[0] * 240;
+      var hy1 = 25 + (1 - p[1]) * 90;
+      var hx2 = 20 + p[2] * 240;
+      var hy2 = 25 + (1 - p[3]) * 90;
+      h1.setAttribute('cx', hx1.toFixed(1));
+      h1.setAttribute('cy', hy1.toFixed(1));
+      h2.setAttribute('cx', hx2.toFixed(1));
+      h2.setAttribute('cy', hy2.toFixed(1));
+      l1.setAttribute('x2', hx1.toFixed(1));
+      l1.setAttribute('y2', hy1.toFixed(1));
+      l2.setAttribute('x2', hx2.toFixed(1));
+      l2.setAttribute('y2', hy2.toFixed(1));
+    } else {
+      $('easeDampingRange').value = String(spec.damping || 9.19);
+      $('easeBounceRange').value = String(spec.bounce || 16.03);
+    }
+  }
+
+  function renderEasePresets() {
+    var easeLib = window.DowStreamEase;
+    if (!easeLib) return;
+    var grid = $('easePresetsGrid');
+    var list = easeLib.PRESETS[tkState.ease.category] || [];
+    grid.innerHTML = '';
+
+    list.forEach(function (preset) {
+      var card = document.createElement('button');
+      card.type = 'button';
+      card.className = 'ease-preset-card' + (tkState.ease.spec.id === preset.id ? ' active' : '');
+      var pathD = easeLib.buildSvgPath(preset, 62, 34, 4, 6);
+      card.innerHTML =
+        '<svg viewBox="0 0 62 34" width="62" height="34">' +
+        '<path d="' + pathD + '" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" />' +
+        '</svg>' +
+        '<span class="ease-preset-name">' + preset.name + '</span>';
+      card.addEventListener('click', function () {
+        tkState.ease.spec = JSON.parse(JSON.stringify(preset));
+        renderEasePresets();
+        renderEaseFlowGraph();
+      });
+      grid.appendChild(card);
+    });
+  }
+
+  async function applyEaseFlowToSelection() {
+    var easeLib = window.DowStreamEase;
+    if (!easeLib) return;
+    var props = tkState.ease.properties;
+    if (!props.length) {
+      appBridge.showToast('Hãy bật ít nhất 1 thuộc tính (Position / Scale / Rotation / Opacity).', 'error');
+      return;
+    }
+
+    if (!appBridge.isCEP) {
+      appBridge.addSimulatorAction('EaseFlow: ' + (tkState.ease.spec.name || 'Custom') + ' (' + props.join(', ') + ')');
+      appBridge.showToast('[Giả lập EaseFlow] Đã làm mượt ' + props.join(', '), 'success');
+      return;
+    }
+
+    var btn = $('easeApplyBtn');
+    btn.disabled = true;
+    btn.textContent = 'Đang áp...';
+
+    try {
+      var readRes = await appBridge.evalPremiere(
+        'dowstreamReadSelectedKeyframes(' + JSON.stringify(JSON.stringify({ properties: props })) + ')'
+      );
+      if (!readRes || !readRes.ok || !readRes.clips || !readRes.clips.length) {
+        throw new Error((readRes && readRes.error) || 'Không tìm thấy keyframe trên clip đang chọn.');
+      }
+
+      // Store exact original keyframes for 1-click Undo
+      tkState.ease.undoSnapshot = { clips: JSON.parse(JSON.stringify(readRes.clips)) };
+      var samplesPerSeg = Number(tkState.ease.samples) || 16;
+      var sampledClips = [];
+
+      readRes.clips.forEach(function (clip) {
+        var sampledProps = [];
+        clip.props.forEach(function (propData) {
+          var origKeys = propData.keys;
+          if (!origKeys || origKeys.length < 2) return;
+
+          var cacheKey = clip.trackIndex + ':' + clip.clipStartTicks + ':' + propData.propKey;
+          var cached = tkState.ease.rawOriginals[cacheKey];
+          var firstSec = origKeys[0].sec;
+          var lastSec = origKeys[origKeys.length - 1].sec;
+          var cacheValid = cached && cached.length >= 2 &&
+            Math.abs(cached[0].sec - firstSec) < 0.03 &&
+            Math.abs(cached[cached.length - 1].sec - lastSec) < 0.03;
+
+          if (!cacheValid) {
+            cached = origKeys.length === 2
+              ? JSON.parse(JSON.stringify(origKeys))
+              : [JSON.parse(JSON.stringify(origKeys[0])), JSON.parse(JSON.stringify(origKeys[origKeys.length - 1]))];
+            tkState.ease.rawOriginals[cacheKey] = cached;
+          }
+
+          var sourceKeys = cached;
+          var newKeys = [];
+
+          for (var seg = 0; seg < sourceKeys.length - 1; seg++) {
+            var kA = sourceKeys[seg];
+            var kB = sourceKeys[seg + 1];
+            var dt = kB.sec - kA.sec;
+            if (dt <= 0.001) continue;
+            var count = seg === sourceKeys.length - 2 ? samplesPerSeg : samplesPerSeg - 1;
+            for (var s = 0; s <= count; s++) {
+              var frac = s / samplesPerSeg;
+              var eased = easeLib.evaluateCurve(tkState.ease.spec, frac);
+              newKeys.push({
+                sec: Number((kA.sec + dt * frac).toFixed(4)),
+                val: easeLib.interpolateValue(kA.val, kB.val, eased)
+              });
+            }
+          }
+          sampledProps.push({ propKey: propData.propKey, keys: newKeys });
+        });
+        sampledClips.push({
+          trackIndex: clip.trackIndex,
+          clipStartTicks: clip.clipStartTicks,
+          props: sampledProps
+        });
+      });
+
+      var writeRes = await appBridge.evalPremiere(
+        'dowstreamWriteKeyframesBatch(' + JSON.stringify(JSON.stringify({ clips: sampledClips })) + ')'
+      );
+      if (!writeRes || !writeRes.ok) {
+        throw new Error((writeRes && writeRes.error) || 'Không ghi được keyframe EaseFlow.');
+      }
+
+      $('easeUndoBtn').classList.remove('hidden');
+      appBridge.showToast('✓ Eased ' + props.join(', ') + ' (' + writeRes.writtenProps + ' thuộc tính)!', 'success');
+    } catch (err) {
+      appBridge.showToast(err.message || 'EaseFlow thất bại.', 'error');
+    } finally {
+      btn.disabled = false;
+      btn.textContent = 'Apply';
+    }
+  }
+
+  async function resetEaseFlowKeys() {
+    var props = tkState.ease.properties;
+    if (!props.length) {
+      appBridge.showToast('Hãy bật ít nhất 1 thuộc tính (Position / Scale / Rotation / Opacity).', 'error');
+      return;
+    }
+    if (!appBridge.isCEP) {
+      appBridge.addSimulatorAction('Reset EaseFlow về 2 keyframe gốc (' + props.join(', ') + ')');
+      appBridge.showToast('[Giả lập] Đã reset về 2 keyframe đầu – cuối.', 'success');
+      return;
+    }
+
+    var readRes = await appBridge.evalPremiere(
+      'dowstreamReadSelectedKeyframes(' + JSON.stringify(JSON.stringify({ properties: props })) + ')'
+    );
+    if (!readRes || !readRes.ok || !readRes.clips || !readRes.clips.length) {
+      appBridge.showToast((readRes && readRes.error) || 'Không tìm thấy keyframe trên clip đang chọn.', 'error');
+      return;
+    }
+
+    var resetClips = [];
+    readRes.clips.forEach(function (clip) {
+      var resetProps = [];
+      clip.props.forEach(function (propData) {
+        var keys = propData.keys;
+        if (!keys || keys.length < 2) return;
+        var cacheKey = clip.trackIndex + ':' + clip.clipStartTicks + ':' + propData.propKey;
+        var cached = tkState.ease.rawOriginals[cacheKey];
+        var cleanKeys = (cached && cached.length >= 2)
+          ? cached
+          : [keys[0], keys[keys.length - 1]];
+        delete tkState.ease.rawOriginals[cacheKey];
+        resetProps.push({ propKey: propData.propKey, keys: cleanKeys });
+      });
+      resetClips.push({
+        trackIndex: clip.trackIndex,
+        clipStartTicks: clip.clipStartTicks,
+        props: resetProps
+      });
+    });
+
+    var writeRes = await appBridge.evalPremiere(
+      'dowstreamWriteKeyframesBatch(' + JSON.stringify(JSON.stringify({ clips: resetClips })) + ')'
+    );
+    if (writeRes && writeRes.ok) {
+      appBridge.showToast('↺ Đã reset về 2 keyframe gốc (' + writeRes.writtenProps + ' thuộc tính).', 'success');
+    } else {
+      appBridge.showToast((writeRes && writeRes.error) || 'Reset EaseFlow thất bại.', 'error');
+    }
+  }
+
+  async function undoEaseFlow() {
+    if (!tkState.ease.undoSnapshot) return;
+    var res = await appBridge.evalPremiere(
+      'dowstreamWriteKeyframesBatch(' + JSON.stringify(JSON.stringify(tkState.ease.undoSnapshot)) + ')'
+    );
+    if (res && res.ok) {
+      tkState.ease.undoSnapshot = null;
+      $('easeUndoBtn').classList.add('hidden');
+      appBridge.showToast('Đã khôi phục keyframe gốc trước khi Ease.', 'success');
+    }
+  }
+
+  function initEaseFlowUI() {
+    renderEasePresets();
+    renderEaseFlowGraph();
+
+    $('easeCatTabs').addEventListener('click', function (e) {
+      var btn = e.target.closest('.ease-cat-btn');
+      if (!btn) return;
+      tkState.ease.category = btn.getAttribute('data-cat');
+      $('easeCatTabs').querySelectorAll('.ease-cat-btn').forEach(function (b) { b.classList.remove('active'); });
+      btn.classList.add('active');
+      renderEasePresets();
+    });
+
+    $('easeModeBezierBtn').addEventListener('click', function () {
+      tkState.ease.spec = { id: 'custom_bezier', name: 'Custom', type: 'bezier', p: [0.25, 0.1, 0.25, 1.0] };
+      renderEaseFlowGraph();
+    });
+
+    $('easeModeSpringBtn').addEventListener('click', function () {
+      tkState.ease.spec = { id: 'custom_spring', name: 'Spring', type: 'spring', damping: 9.19, bounce: 16.03 };
+      renderEaseFlowGraph();
+    });
+
+    $('easeDampingRange').addEventListener('input', function () {
+      tkState.ease.spec.damping = Number($('easeDampingRange').value);
+      renderEaseFlowGraph();
+    });
+    $('easeBounceRange').addEventListener('input', function () {
+      tkState.ease.spec.bounce = Number($('easeBounceRange').value);
+      renderEaseFlowGraph();
+    });
+    $('easeSamplesRange').addEventListener('input', function () {
+      tkState.ease.samples = Number($('easeSamplesRange').value);
+      $('easeSamplesVal').textContent = String(tkState.ease.samples);
+    });
+
+    // Interactive SVG Bezier Handle Dragging (mouse events + getScreenCTM for CEP compatibility)
+    var svg = $('easeGraphSvg');
+    var draggingHandle = 0;
+
+    function clientToSvgCoords(clientX, clientY) {
+      var ctm = svg.getScreenCTM && svg.getScreenCTM();
+      if (ctm && svg.createSVGPoint) {
+        var pt = svg.createSVGPoint();
+        pt.x = clientX;
+        pt.y = clientY;
+        var mapped = pt.matrixTransform(ctm.inverse());
+        return { x: mapped.x, y: mapped.y };
+      }
+      var rect = svg.getBoundingClientRect();
+      return {
+        x: ((clientX - rect.left) / Math.max(1, rect.width)) * 280,
+        y: ((clientY - rect.top) / Math.max(1, rect.height)) * 140
+      };
+    }
+
+    function updateHandleFromClient(clientX, clientY) {
+      if (!draggingHandle || tkState.ease.spec.type !== 'bezier') return;
+      var pos = clientToSvgCoords(clientX, clientY);
+      var nx = Math.max(0.01, Math.min(0.99, (pos.x - 20) / 240));
+      var ny = Math.max(-0.5, Math.min(1.6, 1 - (pos.y - 25) / 90));
+      if (!tkState.ease.spec.p) tkState.ease.spec.p = [0.25, 0.1, 0.25, 1.0];
+      tkState.ease.spec.id = 'custom_bezier';
+      tkState.ease.spec.name = 'Custom';
+      if (draggingHandle === 1) {
+        tkState.ease.spec.p[0] = Number(nx.toFixed(2));
+        tkState.ease.spec.p[1] = Number(ny.toFixed(2));
+      } else {
+        tkState.ease.spec.p[2] = Number(nx.toFixed(2));
+        tkState.ease.spec.p[3] = Number(ny.toFixed(2));
+      }
+      renderEaseFlowGraph();
+    }
+
+    $('easeHandle1').addEventListener('mousedown', function (e) {
+      e.preventDefault();
+      e.stopPropagation();
+      draggingHandle = 1;
+    });
+    $('easeHandle2').addEventListener('mousedown', function (e) {
+      e.preventDefault();
+      e.stopPropagation();
+      draggingHandle = 2;
+    });
+    svg.addEventListener('mousedown', function (e) {
+      if (tkState.ease.spec.type !== 'bezier') return;
+      var pos = clientToSvgCoords(e.clientX, e.clientY);
+      var h1x = Number($('easeHandle1').getAttribute('cx')) || 80;
+      var h1y = Number($('easeHandle1').getAttribute('cy')) || 106;
+      var h2x = Number($('easeHandle2').getAttribute('cx')) || 180;
+      var h2y = Number($('easeHandle2').getAttribute('cy')) || 25;
+      var d1 = Math.hypot(pos.x - h1x, pos.y - h1y);
+      var d2 = Math.hypot(pos.x - h2x, pos.y - h2y);
+      if (Math.min(d1, d2) <= 28) {
+        e.preventDefault();
+        draggingHandle = d1 <= d2 ? 1 : 2;
+        updateHandleFromClient(e.clientX, e.clientY);
+      }
+    });
+    document.addEventListener('mousemove', function (e) {
+      if (!draggingHandle) return;
+      updateHandleFromClient(e.clientX, e.clientY);
+    });
+    document.addEventListener('mouseup', function () { draggingHandle = 0; });
+    window.addEventListener('blur', function () { draggingHandle = 0; });
+
+    $('easePropsBar').addEventListener('click', function (e) {
+      var pill = e.target.closest('.ease-prop-pill');
+      if (!pill) return;
+      pill.classList.toggle('active');
+      var active = [];
+      $('easePropsBar').querySelectorAll('.ease-prop-pill.active').forEach(function (el) {
+        active.push(el.getAttribute('data-prop'));
+      });
+      tkState.ease.properties = active;
+    });
+
+    $('easeAutoBtn').addEventListener('click', function () {
+      tkState.ease.category = 'Apple';
+      tkState.ease.spec = JSON.parse(JSON.stringify(window.DowStreamEase.PRESETS.Apple[1])); // Smooth Quick
+      renderEasePresets();
+      renderEaseFlowGraph();
+      applyEaseFlowToSelection();
+    });
+    $('easeApplyBtn').addEventListener('click', applyEaseFlowToSelection);
+    $('easeResetBtn').addEventListener('click', resetEaseFlowKeys);
+    $('easeUndoBtn').addEventListener('click', undoEaseFlow);
+  }
+
+  document.addEventListener('DOMContentLoaded', function () {
+    appBridge = window.DowStreamApp;
+    if (!appBridge) return;
+    initNodeModules();
+    tkState.maskTemplatePath = localStorage.getItem(MASK_TPL_KEY) || '';
+    $('maskTemplateInput').value = tkState.maskTemplatePath;
+    if ($('mogrtPathInput')) {
+      $('mogrtPathInput').value = localStorage.getItem(MOGRT_TPL_KEY) || '';
+    }
+    loadColorSlots();
+    refreshHotkeysList();
+    bindToolkitEvents();
+    initEaseFlowUI();
+    startNativeHotkeyDaemon();
+  });
+})();

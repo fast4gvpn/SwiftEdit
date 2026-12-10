@@ -1,0 +1,368 @@
+'use strict';
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const os = require('node:os');
+const { execFileSync } = require('node:child_process');
+
+const engine = require('../extension/js/mediaEngine');
+const audioAnalysis = require('../extension/js/audioAnalysis');
+const easeCurves = require('../extension/js/easeCurves');
+const { createPreviewServer } = require('../preview/preview-server');
+
+const EXTENSION_ROOT = path.resolve(__dirname, '..', 'extension');
+
+test('sanitizeFilename removes unsafe characters and limits length', () => {
+  assert.equal(engine.sanitizeFilename('  Nhac/Dan:Toc*2026?  '), 'NhacDanToc2026');
+  assert.equal(engine.sanitizeFilename('   '), 'dowstream_media');
+  assert.equal(engine.sanitizeFilename('a'.repeat(160)).length, 120);
+});
+
+test('parseYtdlpProgress extracts download percentage, speed, ETA, and conversion stages', () => {
+  const dl = engine.parseYtdlpProgress('[download]  47.5% of   12.34MiB at    2.10MiB/s ETA 00:03');
+  assert.deepEqual(dl, {
+    stage: 'downloading',
+    percent: 47.5,
+    totalSize: '12.34MiB',
+    speed: '2.10MiB/s',
+    eta: '00:03'
+  });
+
+  const extract = engine.parseYtdlpProgress('[ExtractAudio] Destination: track.wav');
+  assert.equal(extract.stage, 'converting');
+  assert.equal(extract.percent, 96);
+});
+
+test('parseFfmpegTimeProgress calculates percentage from out_time_us and end marker', () => {
+  const mid = engine.parseFfmpegTimeProgress('out_time_us=5000000', 10);
+  assert.deepEqual(mid, { stage: 'converting', percent: 50 });
+
+  const done = engine.parseFfmpegTimeProgress('progress=end', 10);
+  assert.deepEqual(done, { stage: 'done', percent: 100 });
+});
+
+test('buildFfmpegConvertArgs builds valid WAV 48kHz and MP4 CFR arguments', () => {
+  const wavArgs = engine.buildFfmpegConvertArgs({
+    inputPath: '/tmp/in.mp4',
+    outputPath: '/tmp/out.wav',
+    format: 'wav',
+    sampleRate: 48000
+  });
+  assert.ok(wavArgs.includes('pcm_s16le'));
+  assert.ok(wavArgs.includes('48000'));
+  assert.equal(wavArgs[wavArgs.length - 1], '/tmp/out.wav');
+
+  const mp4Args = engine.buildFfmpegConvertArgs({
+    inputPath: '/tmp/in.mov',
+    outputPath: '/tmp/out.mp4',
+    format: 'mp4_1080',
+    sampleRate: 48000,
+    startTime: '00:05',
+    endTime: '00:15'
+  });
+  assert.ok(mp4Args.includes('-fps_mode'));
+  assert.ok(mp4Args.includes('cfr'));
+  assert.ok(mp4Args.includes('h264_videotoolbox') || mp4Args.includes('libx264'));
+  assert.ok(mp4Args.includes('-ss'));
+  assert.ok(mp4Args.includes('00:05'));
+  assert.ok(mp4Args.includes('-to'));
+  assert.ok(mp4Args.includes('00:15'));
+});
+
+test('extractYouTubeId, normalizeTimeRange, and buildYtdlpDownloadArgs options work cleanly', () => {
+  assert.equal(engine.extractYouTubeId('https://www.youtube.com/watch?v=dQw4w9WgXcQ'), 'dQw4w9WgXcQ');
+  assert.equal(engine.extractYouTubeId('https://youtu.be/dQw4w9WgXcQ?t=10'), 'dQw4w9WgXcQ');
+  assert.equal(engine.extractYouTubeId('https://www.youtube.com/shorts/abcDEF12345'), 'abcDEF12345');
+
+  const range = engine.normalizeTimeRange('00:30', '01:15');
+  assert.equal(range.ytdlpSection, '*00:30-01:15');
+  assert.throws(() => engine.normalizeTimeRange('invalid!', ''), /Thời gian không hợp lệ/);
+
+  const args = engine.buildYtdlpDownloadArgs({
+    url: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ',
+    outputTemplate: '/tmp/out.%(ext)s',
+    format: 'mp4_1080',
+    sampleRate: 48000,
+    ffmpegPath: '/usr/local/bin/ffmpeg',
+    nodePath: '/opt/homebrew/bin/node',
+    startTime: '00:10',
+    endTime: '00:25',
+    forceCfr: true,
+    cookiesBrowser: 'chrome'
+  });
+
+  assert.ok(args.includes('--cookies-from-browser'));
+  assert.ok(args.includes('chrome'));
+  assert.ok(args.includes('--download-sections'));
+  assert.ok(args.includes('*00:10-00:25'));
+  assert.ok(args.includes('--recode-video'));
+  assert.ok(args.includes('--concurrent-fragments'));
+  assert.ok(args.includes('--js-runtimes'));
+  assert.ok(args.some((a) => a.includes('vcodec^=avc1')));
+
+  const args4k = engine.buildYtdlpDownloadArgs({
+    url: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ',
+    outputTemplate: '/tmp/out.%(ext)s',
+    format: 'mp4_2160'
+  });
+  assert.ok(args4k.some((a) => a.includes('height<=2160')));
+
+  const args720 = engine.buildYtdlpDownloadArgs({
+    url: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ',
+    outputTemplate: '/tmp/out.%(ext)s',
+    format: 'mp4_720'
+  });
+  assert.ok(args720.some((a) => a.includes('height<=720')));
+});
+
+test('isDirectMediaUrl, detectPlatform, and parseDurationTextToSec work cleanly', () => {
+  assert.equal(engine.isDirectMediaUrl('https://cdn.example.com/track.mp3?token=1'), true);
+  assert.equal(engine.isDirectMediaUrl('https://www.youtube.com/watch?v=abc'), false);
+  assert.equal(engine.detectPlatform('https://www.tiktok.com/@user/video/123'), 'TikTok');
+  assert.equal(engine.detectPlatform('https://www.facebook.com/watch/?v=123'), 'Facebook');
+  assert.equal(engine.detectPlatform('https://www.instagram.com/reel/abc/'), 'Instagram');
+  assert.equal(engine.detectPlatform('https://youtu.be/P8m60v4F4kM'), 'YouTube');
+  assert.equal(engine.parseDurationTextToSec('03:44'), 224);
+  assert.equal(engine.parseDurationTextToSec('1:05:50'), 3950);
+});
+
+test('history CRUD persists entries cleanly without duplicates', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dowstream-hist-'));
+  const histFile = path.join(tmpDir, 'history.json');
+
+  engine.addHistoryEntry({ id: '1', filePath: '/a/one.wav', title: 'One' }, histFile);
+  engine.addHistoryEntry({ id: '2', filePath: '/a/two.mp3', title: 'Two' }, histFile);
+  engine.addHistoryEntry({ id: '3', filePath: '/a/one.wav', title: 'One Updated' }, histFile);
+
+  let items = engine.loadHistory(histFile);
+  assert.equal(items.length, 2);
+  assert.equal(items[0].title, 'One Updated');
+
+  items = engine.removeHistoryEntry('2', histFile);
+  assert.equal(items.length, 1);
+
+  items = engine.clearHistory(histFile);
+  assert.equal(items.length, 0);
+  fs.rmSync(tmpDir, { recursive: true, force: true });
+});
+
+test('CEP manifest.xml and host.jsx structure are valid', () => {
+  const manifestPath = path.join(EXTENSION_ROOT, 'CSXS', 'manifest.xml');
+  const jsxPath = path.join(EXTENSION_ROOT, 'jsx', 'host.jsx');
+
+  const manifest = fs.readFileSync(manifestPath, 'utf8');
+  assert.match(manifest, /ExtensionBundleId="com\.dowstream\.premiere"/);
+  assert.match(manifest, /<Host Name="PPRO" Version="\[22\.0,99\.9\]"/);
+  assert.match(manifest, /--enable-nodejs/);
+  assert.match(manifest, /--mixed-context/);
+
+  const jsx = fs.readFileSync(jsxPath, 'utf8');
+  assert.match(jsx, /function dowstreamImportFile/);
+  assert.match(jsx, /function dowstreamInsertAtPlayhead/);
+  assert.match(jsx, /function dowstreamApplyZoom/);
+  assert.match(jsx, /function dowstreamApplyGridLayout/);
+  assert.match(jsx, /function dowstreamSyncColorBySource/);
+  assert.match(jsx, /function dowstreamApplyAutoDucking/);
+
+  // Strict ExtendScript ES3 & pure 7-bit ASCII checks
+  assert.match(jsx, /^[\x09\x0A\x0D\x20-\x7E]*$/);
+  assert.doesNotMatch(jsx, /\b(const|let)\s+/);
+  assert.doesNotMatch(jsx, /=>/);
+  assert.doesNotMatch(jsx, /\.(forEach|map|filter|includes|find|trim)\s*\(/);
+  assert.doesNotMatch(jsx, /Number\.(isFinite|isNaN)|Object\.(keys|assign|entries)/);
+  assert.doesNotMatch(jsx, /,\s*[}\]]/);
+
+  // Ensure zero nested named function declarations (illegal inside blocks in strict ES3)
+  const nestedNamedFns = jsx.split('\n').filter((line) => {
+    return /^\s+function\s+[A-Za-z0-9_$]+/.test(line);
+  });
+  assert.equal(nestedNamedFns.length, 0, `Found nested functions: ${nestedNamedFns.join('; ')}`);
+
+  // Ensure every chunk in chunk-fallback splits cleanly and compiles
+  const chunks = jsx.split(/\n(?=function\s+|var\s+_ET_)/);
+  assert.ok(chunks.length > 20);
+  for (const ch of chunks) {
+    assert.doesNotThrow(() => new Function(ch));
+  }
+  assert.doesNotThrow(() => new Function(jsx));
+  assert.match(jsx, /function dowstreamReadSelectedKeyframes/);
+  assert.match(jsx, /function dowstreamWriteKeyframesBatch/);
+  assert.match(jsx, /function dowstreamFindBinSelectionOnTimeline/);
+});
+
+test('easeCurves evaluates Bezier, Spring overshoot, SVG paths, and array interpolation', () => {
+  const linear = easeCurves.evaluateCubicBezier(0.5, 0, 0, 1, 1);
+  assert.ok(Math.abs(linear - 0.5) < 0.01);
+
+  const springSpec = { type: 'spring', damping: 6.5, bounce: 18.0 };
+  assert.equal(easeCurves.evaluateCurve(springSpec, 0), 0);
+  assert.equal(easeCurves.evaluateCurve(springSpec, 1), 1);
+  const samples = [0.2, 0.35, 0.5, 0.65].map((t) => easeCurves.evaluateCurve(springSpec, t));
+  assert.ok(samples.some((v) => v > 1.0), `Expected spring overshoot > 1.0, got ${samples}`);
+
+  const svg = easeCurves.buildSvgPath(springSpec, 280, 140, 20, 25);
+  assert.match(svg, /^M 20\.00 115\.00/);
+
+  assert.deepEqual(easeCurves.interpolateValue([100, 200], [200, 400], 0.5), [150, 300]);
+  assert.equal(easeCurves.interpolateValue(100, 150, 0.5), 125);
+});
+
+test('beat detector DSP accurately detects 120 BPM and respects beat subdivision', () => {
+  const sr = 11025;
+  const durationSec = 8;
+  const totalSamples = sr * durationSec;
+  const buf = Buffer.alloc(totalSamples * 2);
+
+  // Inject 100Hz kick pulses every 0.5s (120 BPM)
+  for (let beat = 1; beat < 15; beat++) {
+    const startSample = Math.floor(beat * 0.5 * sr);
+    for (let i = 0; i < Math.floor(0.06 * sr); i++) {
+      const idx = startSample + i;
+      if (idx >= totalSamples) break;
+      const env = 1 - i / (0.06 * sr);
+      const val = Math.round(Math.sin((2 * Math.PI * 100 * i) / sr) * 28000 * env);
+      buf.writeInt16LE(val, idx * 2);
+    }
+  }
+
+  const full = audioAnalysis.detectBeatsFromPcmBuffer(buf, sr, { division: 1, sensitivity: 0.6 });
+  assert.ok(full.bpm >= 117 && full.bpm <= 123, `Expected ~120 BPM, got ${full.bpm}`);
+  assert.ok(full.beats.length >= 12);
+
+  const quarter = audioAnalysis.detectBeatsFromPcmBuffer(buf, sr, { division: 4, sensitivity: 0.6 });
+  assert.equal(quarter.beats.length, Math.ceil(full.beats.length / 4));
+});
+
+test('silence parser and Premiere .kys shortcut conflict checker work accurately', () => {
+  const fakeLog = [
+    '[silencedetect @ 0x1] silence_start: 2.000',
+    '[silencedetect @ 0x1] silence_end: 4.500 | silence_duration: 2.500'
+  ].join('\n');
+  const speech = audioAnalysis.parseSilenceDetectOutput(fakeLog, 8.0);
+  assert.deepEqual(speech, [
+    { start: 0, end: 2 },
+    { start: 4.5, end: 8 }
+  ]);
+
+  const conflictC = audioAnalysis.checkPremiereShortcutConflicts('c');
+  assert.equal(conflictC.conflict, true);
+  assert.equal(conflictC.commandName, 'Razor Tool');
+
+  const safeF2 = audioAnalysis.checkPremiereShortcutConflicts('f2');
+  assert.equal(safeF2.conflict, false);
+  assert.equal(safeF2.combo, 'F2');
+  assert.equal(safeF2.carbonSpec.keyCode, 120);
+
+  // Custom .kys XML file check
+  const tmpDocs = fs.mkdtempSync(path.join(os.tmpdir(), 'dowstream-kys-'));
+  const macDir = path.join(tmpDocs, 'Premiere Pro 26.0', 'Profile-Test', 'Mac');
+  fs.mkdirSync(macDir, { recursive: true });
+  fs.writeFileSync(
+    path.join(macDir, 'Custom.kys'),
+    '<premiere><item><commandname>My Custom Warp</commandname><virtualkey>118</virtualkey></item></premiere>',
+    'utf8'
+  );
+  const customF4 = audioAnalysis.checkPremiereShortcutConflicts('F4', { customDocsDir: tmpDocs });
+  assert.equal(customF4.conflict, true);
+  assert.equal(customF4.commandName, 'My Custom Warp');
+  fs.rmSync(tmpDocs, { recursive: true, force: true });
+
+  const hkBin = path.join(EXTENSION_ROOT, 'binaries', 'dowstream-hotkey');
+  assert.ok(fs.existsSync(hkBin));
+  const verOut = execFileSync(hkBin, ['--version'], { encoding: 'utf8' }).trim();
+  assert.equal(verOut, 'dowstream-hotkey 1.0.0');
+});
+
+test('preview server serves UI and diagnostics endpoint', async () => {
+  const server = createPreviewServer();
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address();
+
+  try {
+    const htmlRes = await fetch(`http://127.0.0.1:${port}/`);
+    assert.equal(htmlRes.status, 200);
+    const html = await htmlRes.text();
+    assert.match(html, /DowStream/);
+
+    const diagRes = await fetch(`http://127.0.0.1:${port}/api/diagnostics`);
+    assert.equal(diagRes.status, 200);
+    const diag = await diagRes.json();
+    assert.ok('ytdlp' in diag && 'ffmpeg' in diag);
+
+    const embedRes = await fetch(`http://127.0.0.1:${port}/embed?v=P8m60v4F4kM`);
+    assert.equal(embedRes.status, 200);
+    const embedHtml = await embedRes.text();
+    assert.match(embedHtml, /youtube\.com\/embed\/P8m60v4F4kM/);
+
+    const jobsRes = await fetch(`http://127.0.0.1:${port}/api/jobs`);
+    assert.equal(jobsRes.status, 200);
+    const jobsJson = await jobsRes.json();
+    assert.ok(Array.isArray(jobsJson.jobs));
+
+    const hkCheckRes = await fetch(`http://127.0.0.1:${port}/api/hotkeys/check`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ combo: 'Cmd+K' })
+    });
+    assert.equal(hkCheckRes.status, 200);
+    const hkCheck = await hkCheckRes.json();
+    assert.equal(hkCheck.conflict, true);
+    assert.match(hkCheck.commandName, /Add Edit/);
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+  }
+});
+
+test('local ffmpeg conversion integration test (when ffmpeg is available)', async (t) => {
+  const bins = engine.resolveBinaries(EXTENSION_ROOT);
+  if (!bins.ffmpeg) {
+    t.skip('ffmpeg binary not installed yet');
+    return;
+  }
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dowstream-conv-'));
+  const sampleSrc = path.join(tmpDir, 'tone.m4a');
+  const outDir = path.join(tmpDir, 'out');
+  const histFile = path.join(tmpDir, 'history.json');
+
+  try {
+    // Generate a 3-second 440Hz sine tone m4a file using ffmpeg
+    execFileSync(bins.ffmpeg, [
+      '-y', '-f', 'lavfi', '-i', 'sine=frequency=440:duration=3',
+      '-c:a', 'aac', sampleSrc
+    ], { stdio: 'ignore' });
+
+    const wavRes = await engine.convertLocalFile({
+      inputPath: sampleSrc,
+      format: 'wav',
+      sampleRate: 48000,
+      startTime: '00:01',
+      endTime: '00:02',
+      outputDir: outDir,
+      extensionRoot: EXTENSION_ROOT,
+      historyFile: histFile
+    });
+
+    assert.equal(wavRes.ok, true);
+    assert.ok(fs.existsSync(wavRes.entry.filePath));
+    assert.ok(wavRes.entry.filePath.endsWith('.wav'));
+    assert.ok(wavRes.entry.fileSize > 10000);
+
+    if (bins.ffprobe) {
+      const probe = execFileSync(bins.ffprobe, [
+        '-v', 'error', '-select_streams', 'a:0',
+        '-show_entries', 'stream=codec_name,sample_rate:format=duration',
+        '-of', 'default=noprint_wrappers=1',
+        wavRes.entry.filePath
+      ], { encoding: 'utf8' });
+      assert.match(probe, /codec_name=pcm_s16le/);
+      assert.match(probe, /sample_rate=48000/);
+      const durMatch = probe.match(/duration=([\d.]+)/);
+      assert.ok(durMatch && Number(durMatch[1]) >= 0.8 && Number(durMatch[1]) <= 1.2);
+    }
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
