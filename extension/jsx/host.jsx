@@ -2805,7 +2805,9 @@ function dowstreamClearGeneratedSubtitles(optionsJson) {
 
     var opts = _etParseJson(optionsJson || '{}');
     var trackFilter = Number(opts.trackNumber) || 0;
+    var clearBin = opts.clearBin !== false;
     var removed = 0;
+    var deletedPaths = [];
 
     for (var vt = 0; vt < seq.videoTracks.numTracks; vt++) {
       if (trackFilter > 0 && (vt + 1) !== trackFilter) continue;
@@ -2820,15 +2822,96 @@ function dowstreamClearGeneratedSubtitles(optionsJson) {
           cPath.indexOf('SwiftEdit/Subtitles') >= 0 ||
           cPath.indexOf('SwiftEdit\\Subtitles') >= 0;
         if (isSwiftSub && cl.remove) {
+          if (cPath) deletedPaths.push(cPath);
           cl.remove(false, false);
           removed++;
         }
       }
     }
-    return _etStringify({ ok: true, removed: removed });
+
+    if (clearBin && app.project && app.project.rootItem) {
+      var root = app.project.rootItem;
+      for (var bi = root.children.numItems - 1; bi >= 0; bi--) {
+        var item = root.children[bi];
+        if (item && item.name === 'SwiftEdit Subtitles') {
+          try {
+            if (item.children) {
+              for (var k = 0; k < item.children.numItems; k++) {
+                var ch = item.children[k];
+                if (ch && ch.getMediaPath) {
+                  var mp = String(ch.getMediaPath() || '');
+                  if (mp) deletedPaths.push(mp);
+                }
+              }
+            }
+            if (item.deleteBin) item.deleteBin();
+          } catch (_delBinErr) {}
+          break;
+        }
+      }
+    }
+
+    return _etStringify({ ok: true, removed: removed, deletedPaths: deletedPaths });
   } catch (e) {
     return _etStringify({ ok: false, error: String(e) });
   }
+}
+
+function dowstreamCaptureSubtitleDemo() {
+  try {
+    var seq = app.project && app.project.activeSequence;
+    if (!seq) return _etStringify({ ok: false, error: 'Ch\u01b0a m\u1edf Sequence.' });
+
+    var selected = _etGetSelectedClips(seq, 'video');
+    if (!selected.length) {
+      return _etStringify({ ok: false, error: 'H\u00e3y ch\u1ecdn 1 clip ch\u1eef Demo tr\u00ean Timeline \u0111\u1ec3 copy thu\u1ed9c t\u00ednh.' });
+    }
+
+    var clip = selected[0].clip;
+    var motion = _etFindComponent(clip, ['AE.ADBE Motion', 'ADBE Motion', 'Motion']);
+    var opComp = _etFindComponent(clip, ['AE.ADBE Opacity', 'ADBE Opacity', 'Opacity']);
+    var posProp = motion ? _etFindProp(motion, ['Position']) : null;
+    var scaleProp = motion ? _etFindProp(motion, ['Scale']) : null;
+    var rotProp = motion ? _etFindProp(motion, ['Rotation']) : null;
+    var opProp = opComp ? _etFindProp(opComp, ['Opacity']) : null;
+
+    var demo = {
+      clipName: clip.name,
+      position: posProp ? posProp.getValue() : null,
+      scale: scaleProp ? Number(scaleProp.getValue()) : 100,
+      rotation: rotProp ? Number(rotProp.getValue()) : 0,
+      opacity: opProp ? Number(opProp.getValue()) : 100
+    };
+    return _etStringify({ ok: true, demo: demo });
+  } catch (e) {
+    return _etStringify({ ok: false, error: String(e) });
+  }
+}
+
+function _etApplyDemoTransformToClip(clip, demo) {
+  if (!clip || !demo) return;
+  try {
+    var motion = _etFindComponent(clip, ['AE.ADBE Motion', 'ADBE Motion', 'Motion']);
+    if (motion) {
+      if (demo.position && demo.position.length >= 2) {
+        var posProp = _etFindProp(motion, ['Position']);
+        if (posProp) posProp.setValue(demo.position, true);
+      }
+      if (isFinite(Number(demo.scale))) {
+        var scaleProp = _etFindProp(motion, ['Scale']);
+        if (scaleProp) scaleProp.setValue(Number(demo.scale), true);
+      }
+      if (isFinite(Number(demo.rotation))) {
+        var rotProp = _etFindProp(motion, ['Rotation']);
+        if (rotProp) rotProp.setValue(Number(demo.rotation), true);
+      }
+    }
+    if (isFinite(Number(demo.opacity))) {
+      var opComp = _etFindComponent(clip, ['AE.ADBE Opacity', 'ADBE Opacity', 'Opacity']);
+      var opProp = opComp ? _etFindProp(opComp, ['Opacity']) : null;
+      if (opProp) opProp.setValue(Number(demo.opacity), true);
+    }
+  } catch (_dtErr) {}
 }
 
 function dowstreamInsertSubtitleGraphicsBatch(payloadJson) {
@@ -2840,9 +2923,13 @@ function dowstreamInsertSubtitleGraphicsBatch(payloadJson) {
     var items = payload.items || [];
     var trackIdx = Math.max(0, Math.min(seq.videoTracks.numTracks - 1, (Number(payload.trackNumber) || seq.videoTracks.numTracks) - 1));
     var mogrtPath = payload.mogrtPath || '';
+    var demoTransform = payload.demoTransform || null;
+    var deletedPaths = [];
 
     if (payload.replacePrevious) {
-      dowstreamClearGeneratedSubtitles(_etStringify({ trackNumber: 0 }));
+      var clrRaw = dowstreamClearGeneratedSubtitles(_etStringify({ trackNumber: 0, clearBin: true }));
+      var clrObj = _etParseJson(clrRaw);
+      if (clrObj && clrObj.deletedPaths) deletedPaths = clrObj.deletedPaths;
     }
 
     if (!items.length) {
@@ -2907,13 +2994,14 @@ function dowstreamInsertSubtitleGraphicsBatch(payloadJson) {
         var cl = vTrack.clips[c];
         if (cl && Math.abs(Number(cl.start.seconds) - Number(it.startSec)) < 0.04) {
           try { cl.end = _etMakeTime(Number(it.endSec)); } catch (_eEnd) {}
+          if (demoTransform) _etApplyDemoTransformToClip(cl, demoTransform);
           break;
         }
       }
       inserted++;
     }
 
-    return _etStringify({ ok: true, inserted: inserted, track: 'V' + (trackIdx + 1) });
+    return _etStringify({ ok: true, inserted: inserted, track: 'V' + (trackIdx + 1), deletedPaths: deletedPaths });
   } catch (e) {
     return _etStringify({ ok: false, error: String(e) });
   }

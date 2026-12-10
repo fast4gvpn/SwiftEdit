@@ -566,7 +566,7 @@
         <div class="toolkit-pane" id="subtab-subtitles">
           <div class="toolkit-grid">
             <div class="tool-card">
-              <div class="tool-card-title">🎙️ Chuyển Âm Thanh Thành Text (Giống CapCut)</div>
+              <div class="tool-card-title">🎙️ Chuyển Âm Thanh Thành Text (Phụ Đề Tự Động)</div>
               <div class="tool-row">
                 <select id="subSourceScopeSelect" class="text-input small flex-1">
                   <option value="selected">Các clip Audio đang chọn trên Timeline</option>
@@ -630,29 +630,53 @@
                 <div class="hint-text">Chưa có câu phụ đề nào. Chọn đoạn Audio thoại rồi bấm "Chuyển Giọng Nói Thành Text".</div>
               </div>
 
-              <div class="tool-row">
-                <select id="subStyleSelect" class="text-input small flex-1">
-                  <option value="capcut_outline">CapCut Trắng Viền Đen (Chuẩn)</option>
-                  <option value="capcut_pill">Nền Đen Bo Góc Chữ Vàng</option>
-                  <option value="capcut_yellow">Chữ Vàng Highlight Bóng Đổ</option>
-                </select>
-              </div>
-              <div class="tool-row">
-                <label class="mini-field flex-1"><span>Cỡ chữ</span><input type="number" id="subFontSizeInput" class="text-input small" value="58" min="28" max="120" /></label>
-                <label class="mini-field flex-1" title="Vị trí theo chiều dọc khung hình (86% = sát dưới chuẩn CapCut)"><span>Vị trí Y%</span><input type="number" id="subPosYInput" class="text-input small" value="86" min="15" max="95" /></label>
-                <label class="mini-field flex-1"><span>Track V</span><input type="number" id="subVideoTrackInput" class="text-input small" value="4" min="1" max="16" /></label>
-              </div>
-              <div class="setting-row">
-                <input type="text" id="subMogrtInput" class="text-input small" placeholder="Tùy chọn: File .mogrt phụ đề riêng (bỏ trống = dùng Graphic PNG CapCut)..." />
-                <button class="secondary-btn small" id="browseSubMogrtBtn" type="button">Chọn</button>
-              </div>
+              <details class="artlist-bar" id="subStyleDetails" style="margin-top:4px">
+                <summary id="subStyleSummary">🎨 Tùy chỉnh kiểu chữ, màu sắc, độ mờ, in đậm/nghiêng...</summary>
+                <div class="artlist-bar-body" style="display:flex;flex-direction:column;gap:6px">
+                  <div class="tool-row">
+                    <select id="subStyleSelect" class="text-input small flex-1">
+                      <option value="outline">Trắng Viền Đen (Chuẩn)</option>
+                      <option value="pill_dark">Nền Đen Bo Góc (Chữ Vàng)</option>
+                      <option value="yellow_shadow">Chữ Vàng Bóng Đổ (Nổi Bật)</option>
+                      <option value="pill_light">Nền Trắng Chữ Đen (Tối Giản)</option>
+                      <option value="cinematic_soft">Chữ Trắng Bóng Mờ (Cinematic)</option>
+                    </select>
+                    <label class="mini-field" style="flex:0 0 74px"><span>Track V</span><input type="number" id="subVideoTrackInput" class="text-input small" value="4" min="1" max="16" /></label>
+                  </div>
+                  <div class="tool-row">
+                    <label class="mini-field flex-1"><span>Cỡ chữ</span><input type="number" id="subFontSizeInput" class="text-input small" value="58" min="28" max="120" /></label>
+                    <label class="mini-field flex-1" title="Vị trí theo chiều dọc khung hình (86% = sát dưới chuẩn)"><span>Vị trí Y%</span><input type="number" id="subPosYInput" class="text-input small" value="86" min="15" max="95" /></label>
+                    <label class="mini-field flex-1" title="Độ mờ chữ/nền (100% = rõ nét hoàn toàn)"><span>Độ mờ %</span><input type="number" id="subOpacityInput" class="text-input small" value="100" min="15" max="100" step="5" /></label>
+                  </div>
+                  <div class="tool-row">
+                    <label class="mini-field" style="flex:0 0 92px"><span>Màu chữ</span><input type="color" id="subTextColorInput" value="#ffffff" style="height:28px;padding:2px;width:44px;background:none;border:1px solid var(--border-subtle);border-radius:4px" /></label>
+                    <label class="mini-field" style="flex:0 0 105px"><span>Viền / Nền</span><input type="color" id="subAccentColorInput" value="#000000" style="height:28px;padding:2px;width:44px;background:none;border:1px solid var(--border-subtle);border-radius:4px" /></label>
+                    <label class="mini-field flex-1"><span>Viền (px)</span><input type="number" id="subStrokeWidthInput" class="text-input small" value="7" min="0" max="16" /></label>
+                  </div>
+                  <div class="tool-row" style="flex-wrap:wrap;gap:10px">
+                    <label class="checkbox-row" style="margin:0"><input type="checkbox" id="subBoldCheck" checked /><span>In đậm</span></label>
+                    <label class="checkbox-row" style="margin:0"><input type="checkbox" id="subItalicCheck" /><span>In nghiêng</span></label>
+                    <label class="checkbox-row" style="margin:0"><input type="checkbox" id="subUpperCheck" /><span>Viết hoa</span></label>
+                    <label class="checkbox-row" style="margin:0"><input type="checkbox" id="subShadowCheck" checked /><span>Bóng đổ</span></label>
+                  </div>
+                  <div class="setting-row">
+                    <input type="text" id="subMogrtInput" class="text-input small" placeholder="Tùy chọn: File .mogrt mẫu (Export từ Essential Graphics)..." />
+                    <button class="secondary-btn small" id="browseSubMogrtBtn" type="button">Chọn</button>
+                  </div>
+                  <div class="action-row">
+                    <button class="secondary-btn small flex-1" id="captureSubDemoBtn" type="button" title="Copy Position, Scale, Opacity từ 1 clip Demo đang chọn trên Timeline">📋 Copy Từ Clip Demo</button>
+                    <button class="secondary-btn small flex-1" id="previewOneSubBtn" type="button" title="Tạo thử 1 câu đầu tiên để xem trước trên màn hình">👁️ Tạo Thử 1 Câu</button>
+                  </div>
+                </div>
+              </details>
+
               <label class="checkbox-row" style="margin:0">
                 <input type="checkbox" id="subReplaceOldCheck" checked />
-                <span>Tự xóa phụ đề cũ (SwiftSub_) trước khi tạo lại (không đụng clip khác)</span>
+                <span>Xóa sạch phụ đề cũ (cả Timeline, Bin &amp; file PNG trên máy) khi tạo lại</span>
               </label>
               <div class="action-row">
                 <button class="accent-btn small flex-1" id="applySubGraphicsBtn" type="button">✨ Tạo Graphic Phụ Đề Lên Timeline</button>
-                <button class="secondary-btn small" id="clearSubGraphicsBtn" type="button" title="Chỉ xóa các phụ đề SwiftSub_ vừa tạo">🗑️ Xóa Phụ Đề</button>
+                <button class="secondary-btn small" id="clearSubGraphicsBtn" type="button" title="Xóa sạch các phụ đề SwiftSub_ khỏi Timeline, Bin và ổ đĩa">🗑️ Xóa Sạch</button>
               </div>
             </div>
           </div>

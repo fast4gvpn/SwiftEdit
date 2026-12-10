@@ -23,6 +23,7 @@
     effectsLoaded: false,
     duckUndoSnapshot: null,
     subtitles: [],
+    subDemoTransform: null,
     ease: {
       category: 'Apple',
       spec: { id: 'spring', name: 'Spring', type: 'spring', damping: 9.19, bounce: 16.03 },
@@ -1187,10 +1188,32 @@
     }
     if ($('clearSubGraphicsBtn')) {
       $('clearSubGraphicsBtn').addEventListener('click', async function () {
-        var res = await callExtendScript('dowstreamClearGeneratedSubtitles', { trackNumber: 0 }, 'Xóa các phụ đề SwiftSub_ cũ');
+        var res = await callExtendScript('dowstreamClearGeneratedSubtitles', { trackNumber: 0, clearBin: true }, 'Xóa sạch phụ đề SwiftSub_');
         if (res.ok && !res.simulated) {
-          appBridge.showToast('🗑️ Đã xóa ' + res.removed + ' phụ đề cũ trên Timeline (giữ nguyên các clip khác)!', 'success');
+          if (res.deletedPaths && res.deletedPaths.length) {
+            cleanupDeletedSubtitleFiles(res.deletedPaths);
+          }
+          appBridge.showToast('🗑️ Đã xóa sạch ' + res.removed + ' phụ đề trên Timeline, Bin và ổ đĩa!', 'success');
         }
+      });
+    }
+    if ($('subStyleSelect')) {
+      $('subStyleSelect').addEventListener('change', function () {
+        applySubtitleStylePresetDefaults($('subStyleSelect').value);
+      });
+    }
+    if ($('captureSubDemoBtn')) {
+      $('captureSubDemoBtn').addEventListener('click', async function () {
+        var res = await callExtendScript('dowstreamCaptureSubtitleDemo', undefined, 'Copy thuộc tính từ Clip Demo');
+        if (res.ok && res.demo) {
+          tkState.subDemoTransform = res.demo;
+          appBridge.showToast('📋 Đã copy Position/Scale/Opacity từ "' + res.demo.clipName + '" cho tất cả câu sub!', 'success');
+        }
+      });
+    }
+    if ($('previewOneSubBtn')) {
+      $('previewOneSubBtn').addEventListener('click', function () {
+        handleApplySubtitleGraphics(true);
       });
     }
     $('setupOfflineWhisperBtn').addEventListener('click', async function () {
@@ -1221,7 +1244,7 @@
       }
     });
     $('runTranscribeBtn').addEventListener('click', handleTranscribeAudio);
-    $('applySubGraphicsBtn').addEventListener('click', handleApplySubtitleGraphics);
+    $('applySubGraphicsBtn').addEventListener('click', function () { handleApplySubtitleGraphics(false); });
     $('subSplitBtn').addEventListener('click', function () {
       if (!tkState.subtitles.length || !speechEngine) return;
       var maxC = Math.max(16, Number($('subMaxCharsInput').value) || 42);
@@ -1416,21 +1439,84 @@
     });
   }
 
-  function renderSubtitlePng(text, style, fontSize, posYPct) {
+  function cleanupDeletedSubtitleFiles(deletedPaths) {
+    if (!appBridge.hasNode || !deletedPaths || !deletedPaths.length) return;
+    try {
+      var fs = appBridge.nodeRequire('fs');
+      var dirs = {};
+      deletedPaths.forEach(function (fp) {
+        if (!fp) return;
+        try {
+          if (fs.existsSync(fp)) fs.unlinkSync(fp);
+          dirs[nodePath.dirname(fp)] = true;
+        } catch (_) {}
+      });
+      Object.keys(dirs).forEach(function (d) {
+        try {
+          if (fs.existsSync(d) && nodePath.basename(d).indexOf('Batch_') === 0) {
+            var left = fs.readdirSync(d);
+            if (!left.length) fs.rmdirSync(d);
+          }
+        } catch (_) {}
+      });
+    } catch (_) {}
+  }
+
+  function applySubtitleStylePresetDefaults(style) {
+    if (style === 'pill_dark') {
+      $('subTextColorInput').value = '#fde047';
+      $('subAccentColorInput').value = '#0c0c10';
+      $('subStrokeWidthInput').value = '0';
+      $('subShadowCheck').checked = false;
+    } else if (style === 'yellow_shadow') {
+      $('subTextColorInput').value = '#facc15';
+      $('subAccentColorInput').value = '#111111';
+      $('subStrokeWidthInput').value = '6';
+      $('subShadowCheck').checked = true;
+    } else if (style === 'pill_light') {
+      $('subTextColorInput').value = '#111115';
+      $('subAccentColorInput').value = '#ffffff';
+      $('subStrokeWidthInput').value = '0';
+      $('subShadowCheck').checked = false;
+    } else if (style === 'cinematic_soft') {
+      $('subTextColorInput').value = '#ffffff';
+      $('subAccentColorInput').value = '#000000';
+      $('subStrokeWidthInput').value = '0';
+      $('subShadowCheck').checked = true;
+    } else {
+      $('subTextColorInput').value = '#ffffff';
+      $('subAccentColorInput').value = '#000000';
+      $('subStrokeWidthInput').value = '7';
+      $('subShadowCheck').checked = true;
+    }
+  }
+
+  function renderSubtitlePng(text, styleOpts) {
     var canvas = document.createElement('canvas');
     canvas.width = 1920;
     canvas.height = 1080;
     var ctx = canvas.getContext('2d');
     ctx.clearRect(0, 0, 1920, 1080);
 
-    var sz = Math.max(28, Math.min(120, Number(fontSize) || 58));
-    var yCenter = (Math.max(15, Math.min(95, Number(posYPct) || 86)) / 100) * 1080;
-    ctx.font = '800 ' + sz + 'px -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif';
+    var opts = styleOpts || {};
+    var sz = Math.max(28, Math.min(120, Number(opts.fontSize) || 58));
+    var yCenter = (Math.max(15, Math.min(95, Number(opts.posY) || 86)) / 100) * 1080;
+    var alpha = Math.max(0.15, Math.min(1, (Number(opts.opacityPct) || 100) / 100));
+    var weight = opts.bold !== false ? '800' : '500';
+    var slant = opts.italic ? 'italic ' : '';
+    var txt = opts.uppercase ? String(text || '').trim().toUpperCase() : String(text || '').trim();
+    var textColor = opts.textColor || '#ffffff';
+    var accentColor = opts.accentColor || '#000000';
+    var strokeW = Math.max(0, Number(opts.strokeWidth) || 0);
+    var style = opts.style || 'outline';
+
+    ctx.globalAlpha = alpha;
+    ctx.font = slant + weight + ' ' + sz + 'px -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
 
-    // Word wrap up to 2 lines cleanly if needed
-    var words = String(text || '').trim().split(/\s+/);
+    // Word wrap cleanly
+    var words = txt.split(/\s+/);
     var lines = [];
     var cur = '';
     for (var i = 0; i < words.length; i++) {
@@ -1447,43 +1533,40 @@
     var lineHeight = sz * 1.24;
     var startY = yCenter - ((lines.length - 1) * lineHeight) / 2;
 
-    if (style === 'capcut_pill') {
+    if (style === 'pill_dark' || style === 'pill_light') {
       var maxW = 0;
       lines.forEach(function (ln) { maxW = Math.max(maxW, ctx.measureText(ln).width); });
       var pw = maxW + 64;
       var ph = lines.length * lineHeight + 28;
       var px = 960 - pw / 2;
       var py = yCenter - ph / 2;
-      ctx.fillStyle = 'rgba(12, 12, 16, 0.82)';
+      ctx.save();
+      ctx.globalAlpha = alpha * 0.86;
+      ctx.fillStyle = accentColor;
       ctx.beginPath();
       ctx.roundRect ? ctx.roundRect(px, py, pw, ph, 18) : ctx.rect(px, py, pw, ph);
       ctx.fill();
+      ctx.restore();
     }
 
     lines.forEach(function (ln, idx) {
       var ly = startY + idx * lineHeight;
-      if (style === 'capcut_pill') {
-        ctx.fillStyle = '#fde047';
-        ctx.fillText(ln, 960, ly);
-      } else if (style === 'capcut_yellow') {
-        ctx.shadowColor = 'rgba(0, 0, 0, 0.85)';
-        ctx.shadowBlur = 12;
-        ctx.shadowOffsetY = 4;
-        ctx.lineWidth = Math.max(6, sz * 0.14);
-        ctx.strokeStyle = '#111111';
-        ctx.strokeText(ln, 960, ly);
-        ctx.fillStyle = '#facc15';
-        ctx.fillText(ln, 960, ly);
+      if (opts.shadow) {
+        ctx.shadowColor = 'rgba(0, 0, 0, 0.82)';
+        ctx.shadowBlur = style === 'cinematic_soft' ? 16 : 10;
+        ctx.shadowOffsetY = 3;
       } else {
-        // capcut_outline (classic white bold + black stroke)
-        ctx.shadowColor = 'rgba(0, 0, 0, 0.75)';
-        ctx.shadowBlur = 8;
-        ctx.lineWidth = Math.max(7, sz * 0.16);
-        ctx.strokeStyle = '#000000';
-        ctx.strokeText(ln, 960, ly);
-        ctx.fillStyle = '#ffffff';
-        ctx.fillText(ln, 960, ly);
+        ctx.shadowColor = 'transparent';
+        ctx.shadowBlur = 0;
       }
+      if (strokeW > 0 && style !== 'pill_dark' && style !== 'pill_light') {
+        ctx.lineWidth = strokeW * 2;
+        ctx.lineJoin = 'round';
+        ctx.strokeStyle = accentColor;
+        ctx.strokeText(ln, 960, ly);
+      }
+      ctx.fillStyle = textColor;
+      ctx.fillText(ln, 960, ly);
     });
 
     var dataUrl = canvas.toDataURL('image/png');
@@ -1565,32 +1648,44 @@
     }
   }
 
-  async function handleApplySubtitleGraphics() {
+  async function handleApplySubtitleGraphics(previewOneOnly) {
     if (!tkState.subtitles.length) {
       appBridge.showToast('Chưa có câu phụ đề nào để tạo Graphic.', 'error');
       return;
     }
     saveSubtitleSettings();
-    var style = $('subStyleSelect').value;
-    var fontSize = Number($('subFontSizeInput').value) || 58;
-    var posY = Number($('subPosYInput').value) || 86;
+    var styleOpts = {
+      style: $('subStyleSelect').value,
+      fontSize: Number($('subFontSizeInput').value) || 58,
+      posY: Number($('subPosYInput').value) || 86,
+      opacityPct: Number($('subOpacityInput').value) || 100,
+      textColor: $('subTextColorInput').value || '#ffffff',
+      accentColor: $('subAccentColorInput').value || '#000000',
+      strokeWidth: Number($('subStrokeWidthInput').value) || 0,
+      bold: $('subBoldCheck').checked,
+      italic: $('subItalicCheck').checked,
+      uppercase: $('subUpperCheck').checked,
+      shadow: $('subShadowCheck').checked
+    };
     var trackNum = Number($('subVideoTrackInput').value) || 4;
     var mogrtPath = $('subMogrtInput').value.trim();
+    var targetList = previewOneOnly ? [tkState.subtitles[0]] : tkState.subtitles;
 
     if (!appBridge.isCEP) {
-      appBridge.addSimulatorAction('Tạo ' + tkState.subtitles.length + ' Graphic Phụ đề lên V' + trackNum);
-      appBridge.showToast('[Giả lập] Đã chèn ' + tkState.subtitles.length + ' Graphic phụ đề lên V' + trackNum + '!', 'success');
+      appBridge.addSimulatorAction('Tạo ' + targetList.length + ' Graphic Phụ đề lên V' + trackNum);
+      appBridge.showToast('[Giả lập] Đã chèn ' + targetList.length + ' Graphic phụ đề lên V' + trackNum + '!', 'success');
       return;
     }
 
-    var btn = $('applySubGraphicsBtn');
+    var btn = previewOneOnly ? $('previewOneSubBtn') : $('applySubGraphicsBtn');
     btn.disabled = true;
-    btn.textContent = '⏳ Đang render & chèn lên Timeline...';
+    var oldLabel = btn.textContent;
+    btn.textContent = '⏳ Đang xử lý...';
 
     try {
       var items = [];
       if (mogrtPath) {
-        tkState.subtitles.forEach(function (cue) {
+        targetList.forEach(function (cue) {
           items.push({ startSec: cue.start, endSec: cue.end, text: cue.text, pngPath: '' });
         });
       } else {
@@ -1599,9 +1694,9 @@
         var batchId = Date.now();
         var outDir = nodePath.join(os.homedir(), process.platform === 'win32' ? 'Videos' : 'Movies', 'SwiftEdit', 'Subtitles', 'Batch_' + batchId);
         fs.mkdirSync(outDir, { recursive: true });
-        tkState.subtitles.forEach(function (cue, i) {
+        targetList.forEach(function (cue, i) {
           var p = nodePath.join(outDir, 'SwiftSub_' + batchId + '_' + String(i + 1).padStart(3, '0') + '.png');
-          fs.writeFileSync(p, renderSubtitlePng(cue.text, style, fontSize, posY));
+          fs.writeFileSync(p, renderSubtitlePng(cue.text, styleOpts));
           items.push({ startSec: cue.start, endSec: cue.end, text: cue.text, pngPath: p });
         });
       }
@@ -1612,18 +1707,22 @@
           trackNumber: trackNum,
           mogrtPath: mogrtPath,
           replacePrevious: replacePrev,
+          demoTransform: tkState.subDemoTransform,
           items: items
         })) + ')'
       );
       if (!res || !res.ok) {
         throw new Error((res && res.error) || 'Chèn Graphic phụ đề thất bại.');
       }
+      if (res.deletedPaths && res.deletedPaths.length) {
+        cleanupDeletedSubtitleFiles(res.deletedPaths);
+      }
       appBridge.showToast('✨ Đã chèn ' + res.inserted + ' Graphic phụ đề lên Track ' + res.track + '!', 'success');
     } catch (err) {
       appBridge.showToast(err.message || 'Tạo Graphic phụ đề thất bại.', 'error');
     } finally {
       btn.disabled = false;
-      btn.textContent = '✨ Tạo Graphic Phụ Đề Lên Timeline';
+      btn.textContent = oldLabel;
     }
   }
 
