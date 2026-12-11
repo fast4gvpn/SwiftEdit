@@ -214,6 +214,7 @@ function readWavMono48kFloat32(wavPath) {
   let offset = 12;
   let audioFormat = 1;
   let numChannels = 1;
+  let wavSampleRate = SAMPLE_RATE;
   let bitsPerSample = 16;
   let dataOffset = -1;
   let dataSize = 0;
@@ -224,6 +225,7 @@ function readWavMono48kFloat32(wavPath) {
     if (chunkId === 'fmt ') {
       audioFormat = buf.readUInt16LE(offset + 8);
       numChannels = buf.readUInt16LE(offset + 10);
+      wavSampleRate = buf.readUInt32LE(offset + 12);
       bitsPerSample = buf.readUInt16LE(offset + 22);
     } else if (chunkId === 'data') {
       dataOffset = offset + 8;
@@ -233,6 +235,9 @@ function readWavMono48kFloat32(wavPath) {
     offset += 8 + chunkSize + (chunkSize % 2);
   }
   if (dataOffset < 0) throw new Error('Không tìm thấy dữ liệu PCM trong WAV.');
+  if (wavSampleRate !== SAMPLE_RATE) {
+    throw new Error(`Sample rate WAV đầu vào là ${wavSampleRate} Hz (HarmoChrono yêu cầu 48000 Hz).`);
+  }
 
   const bytesPerSample = bitsPerSample / 8;
   const totalFrames = Math.floor(dataSize / (bytesPerSample * numChannels));

@@ -18,7 +18,7 @@ const WHISPER_DIR = path.join(
  * Build a single 16kHz mono WAV file from multiple timeline audio clips,
  * preserving exact timeline silence gaps relative to `originSec`.
  */
-function buildTimelineAudioMix({ clips, ffmpegPath, outWavPath, originSec = 0 }) {
+function buildTimelineAudioMix({ clips, ffmpegPath, outWavPath, originSec = 0, sampleRate = 16000 }) {
   return new Promise((resolve, reject) => {
     if (!ffmpegPath) {
       reject(new Error('Không tìm thấy ffmpeg để trích xuất âm thanh.'));
@@ -51,7 +51,8 @@ function buildTimelineAudioMix({ clips, ffmpegPath, outWavPath, originSec = 0 })
       filterParts.push(`${mixInputs.join('')}amix=inputs=${valid.length}:duration=longest:normalize=0[aout]`);
     }
 
-    args.push('-filter_complex', filterParts.join(';'), '-map', '[aout]', '-ac', '1', '-ar', '16000', '-c:a', 'pcm_s16le', outWavPath);
+    const sr = String(Number(sampleRate) || 16000);
+    args.push('-filter_complex', filterParts.join(';'), '-map', '[aout]', '-ac', '1', '-ar', sr, '-c:a', 'pcm_s16le', outWavPath);
 
     execFile(ffmpegPath, args, { maxBuffer: 10 * 1024 * 1024 }, (err, _stdout, stderr) => {
       if (err) {

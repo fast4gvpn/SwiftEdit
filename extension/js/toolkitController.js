@@ -3046,7 +3046,8 @@
       clips: info.clips,
       ffmpegPath: bins.ffmpeg,
       outWavPath: srcWav,
-      originSec: info.originSec || 0
+      originSec: info.originSec || 0,
+      sampleRate: 48000
     });
     return { wavPath: srcWav, baseName: 'TimelineAudio', startSec: info.originSec || 0, fromTimeline: true, ffmpegPath: bins.ffmpeg };
   }

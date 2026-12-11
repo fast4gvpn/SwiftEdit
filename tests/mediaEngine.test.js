@@ -413,6 +413,21 @@ test('speechEngine parses SRT, splits long captions, and mixes timeline clips vi
       });
       assert.ok(fs.existsSync(mixWav));
       assert.ok(fs.statSync(mixWav).size > 20000);
+
+      const mix48k = path.join(tmpDir, 'mix48k.wav');
+      await speech.buildTimelineAudioMix({
+        clips: [
+          { filePath: srcWav, clipStartSec: 10.0, clipEndSec: 11.0, inPointSec: 0 },
+          { filePath: srcWav, clipStartSec: 12.5, clipEndSec: 13.5, inPointSec: 0.5 }
+        ],
+        ffmpegPath: bins.ffmpeg,
+        outWavPath: mix48k,
+        originSec: 10.0,
+        sampleRate: 48000
+      });
+      const audioAi = require('../extension/js/audioAiEngine');
+      const samples48 = audioAi.readWavMono48kFloat32(mix48k);
+      assert.ok(samples48.length >= 3.4 * 48000 && samples48.length <= 3.6 * 48000);
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
