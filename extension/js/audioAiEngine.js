@@ -416,10 +416,90 @@ async function runMusicSeparation({ inputWav, outDir, ffmpegPath = 'ffmpeg', onP
   };
 }
 
+function findSystemNode() {
+  const { execFileSync } = require('child_process');
+  const candidates = process.platform === 'win32'
+    ? ['node', 'C:\\Program Files\\nodejs\\node.exe', 'C:\\Program Files (x86)\\nodejs\\node.exe']
+    : ['/opt/homebrew/bin/node', '/usr/local/bin/node', 'node'];
+  for (const c of candidates) {
+    try {
+      if (c.includes(path.sep) && !fs.existsSync(c)) continue;
+      execFileSync(c, ['--version'], { stdio: 'ignore' });
+      return c;
+    } catch (_) {}
+  }
+  return null;
+}
+
+function runHarmoChronoAsync({
+  inputWav,
+  outCleanWav,
+  outResidualWav = null,
+  modelTier = 'base',
+  wetRatio = 0.85,
+  warmth = false,
+  ffmpegPath = 'ffmpeg',
+  loadOrtFallback,
+  onProgress
+}) {
+  const nodeBin = findSystemNode();
+  const workerPath = path.join(__dirname, 'harmoWorker.js');
+  if (nodeBin && fs.existsSync(workerPath)) {
+    return new Promise((resolve, reject) => {
+      const args = [
+        workerPath,
+        inputWav,
+        outCleanWav,
+        outResidualWav || '',
+        modelTier,
+        String(wetRatio),
+        warmth ? '1' : '0',
+        ffmpegPath || 'ffmpeg'
+      ];
+      const child = spawn(nodeBin, args, { stdio: ['ignore', 'pipe', 'pipe'] });
+      let errBuf = '';
+      let carry = '';
+      child.stdout.on('data', (chunk) => {
+        carry += String(chunk);
+        const lines = carry.split(/\r?\n/);
+        carry = lines.pop() || '';
+        for (const line of lines) {
+          if (line.startsWith('PROGRESS:') && onProgress) {
+            onProgress(Number(line.slice(9)) || 0);
+          }
+        }
+      });
+      child.stderr.on('data', (chunk) => {
+        errBuf += String(chunk).slice(-800);
+      });
+      child.on('error', reject);
+      child.on('close', (code) => {
+        if (code === 0) resolve({ cleanWav: outCleanWav, residualWav: outResidualWav });
+        else reject(new Error(errBuf.trim() || 'HarmoChrono worker lỗi mã ' + code));
+      });
+    });
+  }
+
+  return Promise.resolve()
+    .then(() => loadOrtFallback())
+    .then((ortGlobal) => runHarmoChronoOnFile({
+      inputWav,
+      outCleanWav,
+      outResidualWav,
+      modelTier,
+      wetRatio,
+      warmth,
+      ffmpegPath,
+      ortGlobal,
+      onProgress
+    }));
+}
+
 module.exports = {
   SAMPLE_RATE,
   getAudioAiPaths,
   getAudioAiStatus,
+  findSystemNode,
   setupHarmoChrono,
   setupMusicSeparation,
   setupSpeakerSeparation,
@@ -428,6 +508,7 @@ module.exports = {
   extractAudioToWav48k,
   applyVoiceWarmthEq,
   runHarmoChronoOnFile,
+  runHarmoChronoAsync,
   runMusicSeparation,
   runSpeakerSeparation
 };

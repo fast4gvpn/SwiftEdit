@@ -3186,11 +3186,10 @@
             st = audioAiEngine.getAudioAiStatus();
           }
 
-          var ort = await loadOrtWebRuntime(st.paths.ortJs);
           var cleanWav = nodePath.join(outDir, src.baseName + '_VoiceClean.wav');
           var resWav = twoTrack ? nodePath.join(outDir, src.baseName + '_NoiseResidual.wav') : null;
 
-          await audioAiEngine.runHarmoChronoOnFile({
+          await audioAiEngine.runHarmoChronoAsync({
             inputWav: src.wavPath,
             outCleanWav: cleanWav,
             outResidualWav: resWav,
@@ -3198,7 +3197,7 @@
             wetRatio: wet,
             warmth: warmth,
             ffmpegPath: src.ffmpegPath,
-            ortGlobal: ort,
+            loadOrtFallback: function () { return loadOrtWebRuntime(st.paths.ortJs); },
             onProgress: function (pct) { btn.textContent = '⏳ Đang lọc HarmoChrono: ' + pct + '%'; }
           });
 
@@ -3263,19 +3262,19 @@
             });
             if (cleanVocal && sep.vocalsWav) {
               var st = audioAiEngine.getAudioAiStatus();
-              if (!st.ortReady || !st.harmoProReady) {
-                await audioAiEngine.setupHarmoChrono({ modelTier: 'pro' });
+              var mTier = $('harmoModelSelect') ? $('harmoModelSelect').value : 'base';
+              if (!st.ortReady || !(mTier === 'base' ? st.harmoBaseReady : st.harmoProReady)) {
+                await audioAiEngine.setupHarmoChrono({ modelTier: mTier });
                 st = audioAiEngine.getAudioAiStatus();
               }
-              var ort = await loadOrtWebRuntime(st.paths.ortJs);
               var vClean = nodePath.join(outDir, src.baseName + '_Vocals_Clean.wav');
-              await audioAiEngine.runHarmoChronoOnFile({
+              await audioAiEngine.runHarmoChronoAsync({
                 inputWav: sep.vocalsWav,
                 outCleanWav: vClean,
-                modelTier: 'pro',
+                modelTier: mTier,
                 wetRatio: 0.85,
                 ffmpegPath: src.ffmpegPath,
-                ortGlobal: ort
+                loadOrtFallback: function () { return loadOrtWebRuntime(st.paths.ortJs); }
               });
               outs.push(vClean);
             } else if (sep.vocalsWav) {
@@ -3284,21 +3283,21 @@
             if (sep.musicWav) outs.push(sep.musicWav);
           } else {
             var st2 = audioAiEngine.getAudioAiStatus();
-            if (!st2.ortReady || !st2.harmoProReady) {
-              await audioAiEngine.setupHarmoChrono({ modelTier: 'pro' });
+            var mTier2 = $('harmoModelSelect') ? $('harmoModelSelect').value : 'base';
+            if (!st2.ortReady || !(mTier2 === 'base' ? st2.harmoBaseReady : st2.harmoProReady)) {
+              await audioAiEngine.setupHarmoChrono({ modelTier: mTier2 });
               st2 = audioAiEngine.getAudioAiStatus();
             }
-            var ort2 = await loadOrtWebRuntime(st2.paths.ortJs);
             var vOut = nodePath.join(outDir, src.baseName + '_Voice.wav');
             var mOut = nodePath.join(outDir, src.baseName + '_Music_BG.wav');
-            await audioAiEngine.runHarmoChronoOnFile({
+            await audioAiEngine.runHarmoChronoAsync({
               inputWav: src.wavPath,
               outCleanWav: vOut,
               outResidualWav: mOut,
-              modelTier: 'pro',
+              modelTier: mTier2,
               wetRatio: 1.0,
               ffmpegPath: src.ffmpegPath,
-              ortGlobal: ort2
+              loadOrtFallback: function () { return loadOrtWebRuntime(st2.paths.ortJs); }
             });
             outs = [vOut, mOut];
           }

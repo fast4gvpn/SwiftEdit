@@ -316,6 +316,11 @@
 
     this.t++;
     var cleanDelta = this._synthHop(delta);
+    for (var outKey in outputs) {
+      if (outputs[outKey] && typeof outputs[outKey].dispose === 'function') {
+        try { outputs[outKey].dispose(); } catch (_) {}
+      }
+    }
     var clean = new Float32Array(HOP);
     var residual = new Float32Array(HOP);
     for (var s = 0; s < HOP; s++) {
@@ -363,8 +368,9 @@
         }
       }
       outCursor += HOP;
-      if (onProgress && step % 25 === 0) {
-        onProgress(Math.min(99, Math.round((step / totalSteps) * 100)));
+      if (step % 10 === 0) {
+        if (onProgress) onProgress(Math.min(99, Math.round((step / totalSteps) * 100)));
+        await new Promise(function (resolve) { setTimeout(resolve, 0); });
       }
     }
     if (onProgress) onProgress(100);
