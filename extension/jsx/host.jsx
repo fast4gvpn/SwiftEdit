@@ -2806,8 +2806,14 @@ function dowstreamClearGeneratedSubtitles(optionsJson) {
     var opts = _etParseJson(optionsJson || '{}');
     var trackFilter = Number(opts.trackNumber) || 0;
     var clearBin = opts.clearBin !== false;
+    var selectedOnly = Boolean(opts.selectedOnly);
+    var hasRange = (typeof opts.rangeStartSec === 'number') && (typeof opts.rangeEndSec === 'number');
+    var rStart = hasRange ? (Number(opts.rangeStartSec) - 0.15) : -1;
+    var rEnd = hasRange ? (Number(opts.rangeEndSec) + 0.15) : -1;
     var removed = 0;
     var deletedPaths = [];
+    var removedPathSet = {};
+    var stillUsedPathSet = {};
 
     for (var vt = 0; vt < seq.videoTracks.numTracks; vt++) {
       if (trackFilter > 0 && (vt + 1) !== trackFilter) continue;
@@ -2821,10 +2827,23 @@ function dowstreamClearGeneratedSubtitles(optionsJson) {
           cPath.indexOf('SwiftSub_') >= 0 ||
           cPath.indexOf('SwiftEdit/Subtitles') >= 0 ||
           cPath.indexOf('SwiftEdit\\Subtitles') >= 0;
-        if (isSwiftSub && cl.remove) {
-          if (cPath) deletedPaths.push(cPath);
+        if (!isSwiftSub) continue;
+
+        var shouldRemove = true;
+        if (selectedOnly) {
+          shouldRemove = Boolean(cl.isSelected && cl.isSelected());
+        } else if (hasRange) {
+          var cs = Number(cl.start.seconds);
+          var ce = Number(cl.end.seconds);
+          shouldRemove = (ce > rStart && cs < rEnd);
+        }
+
+        if (shouldRemove && cl.remove) {
+          if (cPath) removedPathSet[cPath] = true;
           cl.remove(false, false);
           removed++;
+        } else if (cPath) {
+          stillUsedPathSet[cPath] = true;
         }
       }
     }
@@ -2835,16 +2854,29 @@ function dowstreamClearGeneratedSubtitles(optionsJson) {
         var item = root.children[bi];
         if (item && item.name === 'SwiftEdit Subtitles') {
           try {
-            if (item.children) {
-              for (var k = 0; k < item.children.numItems; k++) {
-                var ch = item.children[k];
-                if (ch && ch.getMediaPath) {
-                  var mp = String(ch.getMediaPath() || '');
-                  if (mp) deletedPaths.push(mp);
+            if (hasRange || selectedOnly) {
+              if (item.children) {
+                for (var k = item.children.numItems - 1; k >= 0; k--) {
+                  var ch = item.children[k];
+                  var mp = (ch && ch.getMediaPath) ? String(ch.getMediaPath() || '') : '';
+                  if (mp && removedPathSet[mp] && !stillUsedPathSet[mp]) {
+                    deletedPaths.push(mp);
+                    try { if (ch.deleteAsset) ch.deleteAsset(); } catch (_daErr) {}
+                  }
                 }
               }
+            } else {
+              if (item.children) {
+                for (var k2 = 0; k2 < item.children.numItems; k2++) {
+                  var ch2 = item.children[k2];
+                  if (ch2 && ch2.getMediaPath) {
+                    var mp2 = String(ch2.getMediaPath() || '');
+                    if (mp2 && !stillUsedPathSet[mp2]) deletedPaths.push(mp2);
+                  }
+                }
+              }
+              if (item.deleteBin) item.deleteBin();
             }
-            if (item.deleteBin) item.deleteBin();
           } catch (_delBinErr) {}
           break;
         }
@@ -2928,8 +2960,19 @@ function dowstreamInsertSubtitleGraphicsBatch(payloadJson) {
     var fadeOut = Boolean(payload.fadeOut || payload.addCrossDissolve);
     var deletedPaths = [];
 
-    if (payload.replacePrevious) {
-      var clrRaw = dowstreamClearGeneratedSubtitles(_etStringify({ trackNumber: 0, clearBin: true }));
+    if (payload.replacePrevious && items.length) {
+      var minS = Number(items[0].startSec);
+      var maxE = Number(items[0].endSec);
+      for (var ri = 1; ri < items.length; ri++) {
+        if (Number(items[ri].startSec) < minS) minS = Number(items[ri].startSec);
+        if (Number(items[ri].endSec) > maxE) maxE = Number(items[ri].endSec);
+      }
+      var clrRaw = dowstreamClearGeneratedSubtitles(_etStringify({
+        trackNumber: trackIdx + 1,
+        clearBin: true,
+        rangeStartSec: minS,
+        rangeEndSec: maxE
+      }));
       var clrObj = _etParseJson(clrRaw);
       if (clrObj && clrObj.deletedPaths) deletedPaths = clrObj.deletedPaths;
     }

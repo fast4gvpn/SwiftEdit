@@ -1552,12 +1552,23 @@
     }
     if ($('clearSubGraphicsBtn')) {
       $('clearSubGraphicsBtn').addEventListener('click', async function () {
-        var res = await callExtendScript('dowstreamClearGeneratedSubtitles', { trackNumber: 0, clearBin: true }, 'Xóa sạch phụ đề SwiftSub_');
+        var res = await callExtendScript('dowstreamClearGeneratedSubtitles', { trackNumber: 0, clearBin: true, selectedOnly: true }, 'Xóa phụ đề đang chọn');
+        if (res.ok && !res.simulated && res.removed === 0) {
+          if (tkState.subtitles.length) {
+            var minS = Math.min.apply(null, tkState.subtitles.map(function (c) { return c.start; }));
+            var maxE = Math.max.apply(null, tkState.subtitles.map(function (c) { return c.end; }));
+            res = await callExtendScript('dowstreamClearGeneratedSubtitles', { trackNumber: 0, clearBin: true, rangeStartSec: minS, rangeEndSec: maxE }, 'Xóa phụ đề trong vùng hiện tại');
+          } else if (window.confirm('Không có clip phụ đề nào đang được chọn trên Timeline. Bạn có chắc muốn xóa TOÀN BỘ phụ đề SwiftSub_ trên Sequence không?')) {
+            res = await callExtendScript('dowstreamClearGeneratedSubtitles', { trackNumber: 0, clearBin: true }, 'Xóa toàn bộ phụ đề SwiftSub_');
+          } else {
+            return;
+          }
+        }
         if (res.ok && !res.simulated) {
           if (res.deletedPaths && res.deletedPaths.length) {
             cleanupDeletedSubtitleFiles(res.deletedPaths);
           }
-          appBridge.showToast('🗑️ Đã xóa sạch ' + res.removed + ' phụ đề trên Timeline, Bin và ổ đĩa!', 'success');
+          appBridge.showToast('🗑️ Đã xóa ' + res.removed + ' phụ đề trong vùng chọn!', 'success');
         }
       });
     }
@@ -2535,12 +2546,22 @@
         return;
       }
 
+      var clips = res.clips;
+      if (silent && tkState.subtitles.length) {
+        var minS = Math.min.apply(null, tkState.subtitles.map(function (c) { return c.start; })) - 5;
+        var maxE = Math.max.apply(null, tkState.subtitles.map(function (c) { return c.end; })) + 5;
+        var scoped = clips.filter(function (cl) {
+          return cl.endSec > minS && cl.startSec < maxE;
+        });
+        if (scoped.length) clips = scoped;
+      }
+
       var oldByName = {};
       tkState.subtitles.forEach(function (c) {
         if (c.clipName) oldByName[c.clipName] = c.text;
       });
 
-      var next = res.clips.map(function (cl, idx) {
+      var next = clips.map(function (cl, idx) {
         var txt = oldByName[cl.name] !== undefined
           ? oldByName[cl.name]
           : (tkState.subClipTextMap[cl.name] !== undefined
