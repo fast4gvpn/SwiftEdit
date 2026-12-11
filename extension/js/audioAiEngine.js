@@ -10,12 +10,17 @@ const https = require('https');
 const { execFile, spawn } = require('child_process');
 const { HarmoChronoProcessor, SAMPLE_RATE } = require('./harmoChronoRunner');
 
-const ORT_JS_URL = 'https://cdn.jsdelivr.net/npm/onnxruntime-web@1.19.2/dist/ort.min.js';
-const ORT_WASM_URL = 'https://cdn.jsdelivr.net/npm/onnxruntime-web@1.19.2/dist/ort-wasm-simd.wasm';
+const ORT_BASE_URL = 'https://cdn.jsdelivr.net/npm/onnxruntime-web@1.19.2/dist/';
+const ORT_FILES = [
+  'ort.min.js',
+  'ort-wasm-simd-threaded.mjs',
+  'ort-wasm-simd-threaded.wasm',
+  'ort-wasm-simd-threaded.jsep.mjs',
+  'ort-wasm-simd-threaded.jsep.wasm'
+];
 const HARMO_BASE_URL = 'https://huggingface.co/VoVanPhuc/HarmoChrono/resolve/main/base/model_int8.onnx';
 const HARMO_PRO_URL = 'https://huggingface.co/VoVanPhuc/HarmoChrono/resolve/main/pro/model_int8.onnx';
 const HARMO_CFG_URL = 'https://huggingface.co/VoVanPhuc/HarmoChrono/resolve/main/config.json';
-const MDX_VOCAL_URL = 'https://huggingface.co/Politrees/UVR_resources/resolve/main/models/MDXNet/Kim_Vocal_2.onnx';
 
 function getAudioAiPaths() {
   const baseDir = process.platform === 'win32'
@@ -25,7 +30,7 @@ function getAudioAiPaths() {
     baseDir,
     ortDir: path.join(baseDir, 'ort'),
     ortJs: path.join(baseDir, 'ort', 'ort.min.js'),
-    ortWasm: path.join(baseDir, 'ort', 'ort-wasm-simd.wasm'),
+    ortWasm: path.join(baseDir, 'ort', 'ort-wasm-simd-threaded.wasm'),
     harmoDir: path.join(baseDir, 'harmochrono'),
     harmoConfig: path.join(baseDir, 'harmochrono', 'config.json'),
     harmoBase: path.join(baseDir, 'harmochrono', 'base_model_int8.onnx'),
@@ -98,13 +103,12 @@ function downloadFileWithRedirects(url, destPath, onProgress) {
 
 async function setupHarmoChrono({ modelTier = 'pro', onProgress } = {}) {
   const p = getAudioAiPaths();
-  if (!fs.existsSync(p.ortJs)) {
-    if (onProgress) onProgress('⬇️ Đang tải ONNX Runtime Web JS...');
-    await downloadFileWithRedirects(ORT_JS_URL, p.ortJs);
-  }
-  if (!fs.existsSync(p.ortWasm)) {
-    if (onProgress) onProgress('⬇️ Đang tải ONNX WASM SIMD (~3MB)...');
-    await downloadFileWithRedirects(ORT_WASM_URL, p.ortWasm);
+  for (const fname of ORT_FILES) {
+    const dest = path.join(p.ortDir, fname);
+    if (!fs.existsSync(dest)) {
+      if (onProgress) onProgress('⬇️ Đang tải ONNX Runtime (' + fname + ')...');
+      await downloadFileWithRedirects(ORT_BASE_URL + fname, dest);
+    }
   }
   if (!fs.existsSync(p.harmoConfig)) {
     await downloadFileWithRedirects(HARMO_CFG_URL, p.harmoConfig);
