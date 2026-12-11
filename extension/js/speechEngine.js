@@ -342,8 +342,42 @@ function transcribeWithLocalWhisper({ audioPath, extensionRoot, language = 'vi',
   });
 }
 
+function listSystemFonts() {
+  return new Promise((resolve) => {
+    const fallback = ['Helvetica Neue', 'Arial', 'Times New Roman', 'Georgia', 'Montserrat', 'SF Pro Display'];
+    if (IS_WIN) {
+      const ps = 'Add-Type -AssemblyName System.Drawing; (New-Object System.Drawing.Text.InstalledFontCollection).Families | ForEach-Object { $_.Name }';
+      execFile('powershell.exe', ['-NoProfile', '-Command', ps], { windowsHide: true, maxBuffer: 5 * 1024 * 1024 }, (err, stdout) => {
+        if (err || !stdout) return resolve(fallback);
+        const list = Array.from(new Set(String(stdout).split(/\r?\n/).map((s) => s.trim()).filter(Boolean)))
+          .sort((a, b) => a.localeCompare(b));
+        resolve(list.length ? list : fallback);
+      });
+    } else {
+      execFile(
+        'osascript',
+        ['-l', 'JavaScript', '-e', 'ObjC.import("AppKit"); JSON.stringify(ObjC.deepUnwrap($.NSFontManager.sharedFontManager.availableFontFamilies))'],
+        { maxBuffer: 5 * 1024 * 1024 },
+        (err, stdout) => {
+          if (err || !stdout) return resolve(fallback);
+          try {
+            const parsed = JSON.parse(String(stdout).trim());
+            if (!Array.isArray(parsed) || !parsed.length) return resolve(fallback);
+            const cleaned = Array.from(new Set(parsed.map((s) => String(s || '').trim()).filter((s) => s && !s.startsWith('.'))))
+              .sort((a, b) => a.localeCompare(b));
+            resolve(cleaned.length ? cleaned : fallback);
+          } catch (_) {
+            resolve(fallback);
+          }
+        }
+      );
+    }
+  });
+}
+
 module.exports = {
   WHISPER_DIR,
+  listSystemFonts,
   buildTimelineAudioMix,
   parseSrtTimestampToSec,
   formatSecToSrt,

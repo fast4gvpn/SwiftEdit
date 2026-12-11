@@ -2924,6 +2924,7 @@ function dowstreamInsertSubtitleGraphicsBatch(payloadJson) {
     var trackIdx = Math.max(0, Math.min(seq.videoTracks.numTracks - 1, (Number(payload.trackNumber) || seq.videoTracks.numTracks) - 1));
     var mogrtPath = payload.mogrtPath || '';
     var demoTransform = payload.demoTransform || null;
+    var addCrossDissolve = Boolean(payload.addCrossDissolve);
     var deletedPaths = [];
 
     if (payload.replacePrevious) {
@@ -2995,6 +2996,14 @@ function dowstreamInsertSubtitleGraphicsBatch(payloadJson) {
         if (cl && Math.abs(Number(cl.start.seconds) - Number(it.startSec)) < 0.04) {
           try { cl.end = _etMakeTime(Number(it.endSec)); } catch (_eEnd) {}
           if (demoTransform) _etApplyDemoTransformToClip(cl, demoTransform);
+          if (addCrossDissolve) {
+            try {
+              var qeSeqSub = _etEnsureQE();
+              var qeSubItem = _etGetQeTrackItem(qeSeqSub, false, trackIdx, cl.start.ticks);
+              var cd = qe.project.getVideoTransitionByName('Cross Dissolve');
+              if (qeSubItem && cd) qeSubItem.addTransition(cd, false, '00;00;00;06');
+            } catch (_cdErr) {}
+          }
           break;
         }
       }

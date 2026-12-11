@@ -392,6 +392,9 @@ test('speechEngine parses SRT, splits long captions, and mixes timeline clips vi
   const exportedSrt = speech.segmentsToSrt(parsed, 10.0);
   assert.match(exportedSrt, /00:00:01,000 --> 00:00:05,000/);
 
+  const fonts = await speech.listSystemFonts();
+  assert.ok(Array.isArray(fonts) && fonts.length > 0);
+
   const bins = engine.resolveBinaries(EXTENSION_ROOT);
   if (bins.ffmpeg) {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'swiftedit-stt-'));

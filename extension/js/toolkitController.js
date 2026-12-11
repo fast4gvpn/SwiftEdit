@@ -24,6 +24,7 @@
     duckUndoSnapshot: null,
     subtitles: [],
     subDemoTransform: null,
+    systemFonts: ['Helvetica Neue', 'Arial', 'Times New Roman', 'Georgia'],
     ease: {
       category: 'Apple',
       spec: { id: 'spring', name: 'Spring', type: 'spring', damping: 9.19, bounce: 16.03 },
@@ -1174,6 +1175,56 @@
 
     // Subtitles AI
     loadSubtitleSettings();
+    initSystemFonts();
+    renderSubtitleLivePreview();
+    if ($('subFontSearchInput')) {
+      $('subFontSearchInput').addEventListener('input', function () {
+        populateFontSelect($('subFontSearchInput').value);
+        renderSubtitleLivePreview();
+      });
+    }
+    ['subFontSelect', 'subFontSizeInput', 'subPosYInput', 'subOpacityInput', 'subTextColorInput', 'subAccentColorInput', 'subStrokeWidthInput', 'subLetterSpacingInput', 'subBoldCheck', 'subItalicCheck', 'subUpperCheck', 'subShadowCheck'].forEach(function (id) {
+      if ($(id)) {
+        $(id).addEventListener('input', renderSubtitleLivePreview);
+        $(id).addEventListener('change', renderSubtitleLivePreview);
+      }
+    });
+    document.querySelectorAll('.sub-swatch-bar').forEach(function (bar) {
+      bar.addEventListener('click', function (e) {
+        var sw = e.target.closest('.sub-swatch');
+        if (!sw) return;
+        var targetId = bar.getAttribute('data-target');
+        var color = sw.getAttribute('data-color');
+        if (targetId && color && $(targetId)) {
+          $(targetId).value = color;
+          renderSubtitleLivePreview();
+        }
+      });
+    });
+    if ($('subShiftAllMinusBtn')) {
+      $('subShiftAllMinusBtn').addEventListener('click', function () {
+        if (!tkState.subtitles.length) return;
+        tkState.subtitles.forEach(function (c) {
+          var d = Math.max(0.2, c.end - c.start);
+          c.start = Math.max(0, Number((c.start - 0.5).toFixed(2)));
+          c.end = Number((c.start + d).toFixed(2));
+        });
+        renderSubtitleCues();
+        appBridge.showToast('◀ Đã lùi toàn bộ phụ đề 0.5s.', 'info');
+      });
+    }
+    if ($('subShiftAllPlusBtn')) {
+      $('subShiftAllPlusBtn').addEventListener('click', function () {
+        if (!tkState.subtitles.length) return;
+        tkState.subtitles.forEach(function (c) {
+          var d = Math.max(0.2, c.end - c.start);
+          c.start = Number((c.start + 0.5).toFixed(2));
+          c.end = Number((c.start + d).toFixed(2));
+        });
+        renderSubtitleCues();
+        appBridge.showToast('▶ Đã tiến toàn bộ phụ đề 0.5s.', 'info');
+      });
+    }
     $('subEngineSelect').addEventListener('change', function () {
       saveSubtitleSettings();
       updateSubtitleEngineUI();
@@ -1381,6 +1432,9 @@
       if (saved.lang && $('subLangSelect')) $('subLangSelect').value = saved.lang;
       if (saved.maxChars && $('subMaxCharsInput')) $('subMaxCharsInput').value = saved.maxChars;
       if (saved.style && $('subStyleSelect')) $('subStyleSelect').value = saved.style;
+      if (saved.fontFamily && $('subFontSelect')) $('subFontSelect').value = saved.fontFamily;
+      if (saved.fontSize && $('subFontSizeInput')) $('subFontSizeInput').value = saved.fontSize;
+      if (saved.outputFormat && $('subOutputFormatSelect')) $('subOutputFormatSelect').value = saved.outputFormat;
       if (saved.mogrtPath && $('subMogrtInput')) $('subMogrtInput').value = saved.mogrtPath;
     } catch (_) {}
     updateSubtitleEngineUI();
@@ -1394,8 +1448,43 @@
         lang: $('subLangSelect').value,
         maxChars: Number($('subMaxCharsInput').value) || 42,
         style: $('subStyleSelect').value,
+        fontFamily: $('subFontSelect') ? $('subFontSelect').value : 'Helvetica Neue',
+        fontSize: Number($('subFontSizeInput').value) || 30,
+        outputFormat: $('subOutputFormatSelect') ? $('subOutputFormatSelect').value : 'png',
         mogrtPath: $('subMogrtInput').value.trim()
       }));
+    } catch (_) {}
+  }
+
+  function populateFontSelect(filterText) {
+    var sel = $('subFontSelect');
+    if (!sel) return;
+    var cur = sel.value || 'Helvetica Neue';
+    var q = String(filterText || '').trim().toLowerCase();
+    var fonts = tkState.systemFonts.filter(function (f) {
+      return !q || f.toLowerCase().indexOf(q) >= 0;
+    });
+    if (!fonts.length) fonts = tkState.systemFonts.slice(0, 30);
+    sel.innerHTML = '';
+    fonts.slice(0, 250).forEach(function (f) {
+      var opt = document.createElement('option');
+      opt.value = f;
+      opt.textContent = f;
+      sel.appendChild(opt);
+    });
+    if (fonts.indexOf(cur) >= 0) sel.value = cur;
+  }
+
+  async function initSystemFonts() {
+    if (!speechEngine || !speechEngine.listSystemFonts) return;
+    try {
+      var list = await speechEngine.listSystemFonts();
+      if (list && list.length) {
+        tkState.systemFonts = list;
+        populateFontSelect('');
+        loadSubtitleSettings();
+        renderSubtitleLivePreview();
+      }
     } catch (_) {}
   }
 
@@ -1413,7 +1502,31 @@
 
       var timeSpan = document.createElement('span');
       timeSpan.className = 'sub-cue-time';
-      timeSpan.textContent = cue.start.toFixed(1) + 's→' + cue.end.toFixed(1) + 's';
+      timeSpan.textContent = cue.start.toFixed(1) + '→' + cue.end.toFixed(1) + 's';
+
+      var minusBtn = document.createElement('button');
+      minusBtn.type = 'button';
+      minusBtn.className = 'mini-btn';
+      minusBtn.title = 'Lùi câu này 0.5s';
+      minusBtn.textContent = '-0.5';
+      minusBtn.addEventListener('click', function () {
+        var dur = Math.max(0.2, cue.end - cue.start);
+        cue.start = Math.max(0, Number((cue.start - 0.5).toFixed(2)));
+        cue.end = Number((cue.start + dur).toFixed(2));
+        renderSubtitleCues();
+      });
+
+      var plusBtn = document.createElement('button');
+      plusBtn.type = 'button';
+      plusBtn.className = 'mini-btn';
+      plusBtn.title = 'Tiến câu này 0.5s';
+      plusBtn.textContent = '+0.5';
+      plusBtn.addEventListener('click', function () {
+        var dur = Math.max(0.2, cue.end - cue.start);
+        cue.start = Number((cue.start + 0.5).toFixed(2));
+        cue.end = Number((cue.start + dur).toFixed(2));
+        renderSubtitleCues();
+      });
 
       var input = document.createElement('input');
       input.type = 'text';
@@ -1433,6 +1546,8 @@
       });
 
       row.appendChild(timeSpan);
+      row.appendChild(minusBtn);
+      row.appendChild(plusBtn);
       row.appendChild(input);
       row.appendChild(delBtn);
       box.appendChild(row);
@@ -1471,7 +1586,7 @@
     } else if (style === 'yellow_shadow') {
       $('subTextColorInput').value = '#facc15';
       $('subAccentColorInput').value = '#111111';
-      $('subStrokeWidthInput').value = '6';
+      $('subStrokeWidthInput').value = '2';
       $('subShadowCheck').checked = true;
     } else if (style === 'pill_light') {
       $('subTextColorInput').value = '#111115';
@@ -1481,47 +1596,71 @@
     } else if (style === 'cinematic_soft') {
       $('subTextColorInput').value = '#ffffff';
       $('subAccentColorInput').value = '#000000';
-      $('subStrokeWidthInput').value = '0';
+      $('subStrokeWidthInput').value = '1';
       $('subShadowCheck').checked = true;
     } else {
       $('subTextColorInput').value = '#ffffff';
       $('subAccentColorInput').value = '#000000';
-      $('subStrokeWidthInput').value = '7';
+      $('subStrokeWidthInput').value = '2';
       $('subShadowCheck').checked = true;
     }
+    renderSubtitleLivePreview();
   }
 
-  function renderSubtitlePng(text, styleOpts) {
-    var canvas = document.createElement('canvas');
-    canvas.width = 1920;
-    canvas.height = 1080;
+  function getSubtitleStyleOptions() {
+    return {
+      style: $('subStyleSelect') ? $('subStyleSelect').value : 'cinematic_soft',
+      fontFamily: ($('subFontSelect') && $('subFontSelect').value) || 'Helvetica Neue',
+      fontSize: Number($('subFontSizeInput') && $('subFontSizeInput').value) || 30,
+      posY: Number($('subPosYInput') && $('subPosYInput').value) || 86,
+      opacityPct: Number($('subOpacityInput') && $('subOpacityInput').value) || 100,
+      textColor: ($('subTextColorInput') && $('subTextColorInput').value) || '#ffffff',
+      accentColor: ($('subAccentColorInput') && $('subAccentColorInput').value) || '#000000',
+      strokeWidth: Number($('subStrokeWidthInput') && $('subStrokeWidthInput').value) || 0,
+      letterSpacing: Number($('subLetterSpacingInput') && $('subLetterSpacingInput').value) || 0,
+      bold: $('subBoldCheck') ? $('subBoldCheck').checked : false,
+      italic: $('subItalicCheck') ? $('subItalicCheck').checked : false,
+      uppercase: $('subUpperCheck') ? $('subUpperCheck').checked : false,
+      shadow: $('subShadowCheck') ? $('subShadowCheck').checked : true
+    };
+  }
+
+  function drawStyledSubtitleCanvas(canvas, text, styleOpts, previewScale) {
+    var w = canvas.width;
+    var h = canvas.height;
     var ctx = canvas.getContext('2d');
-    ctx.clearRect(0, 0, 1920, 1080);
+    ctx.clearRect(0, 0, w, h);
 
     var opts = styleOpts || {};
-    var sz = Math.max(28, Math.min(120, Number(opts.fontSize) || 58));
-    var yCenter = (Math.max(15, Math.min(95, Number(opts.posY) || 86)) / 100) * 1080;
+    var scale = previewScale || 1;
+    var sz = Math.max(12, Math.min(120, Number(opts.fontSize) || 30)) * scale;
+    var yCenter = scale === 1
+      ? (Math.max(15, Math.min(95, Number(opts.posY) || 86)) / 100) * h
+      : h * 0.52;
     var alpha = Math.max(0.15, Math.min(1, (Number(opts.opacityPct) || 100) / 100));
-    var weight = opts.bold !== false ? '800' : '500';
+    var weight = opts.bold ? '700' : '400';
     var slant = opts.italic ? 'italic ' : '';
+    var family = '"' + String(opts.fontFamily || 'Helvetica Neue').replace(/"/g, '') + '", -apple-system, BlinkMacSystemFont, sans-serif';
     var txt = opts.uppercase ? String(text || '').trim().toUpperCase() : String(text || '').trim();
     var textColor = opts.textColor || '#ffffff';
     var accentColor = opts.accentColor || '#000000';
-    var strokeW = Math.max(0, Number(opts.strokeWidth) || 0);
-    var style = opts.style || 'outline';
+    var strokeW = Math.max(0, Number(opts.strokeWidth) || 0) * scale;
+    var spacing = Math.max(0, Number(opts.letterSpacing) || 0) * scale;
+    var style = opts.style || 'cinematic_soft';
 
     ctx.globalAlpha = alpha;
-    ctx.font = slant + weight + ' ' + sz + 'px -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif';
+    ctx.font = slant + weight + ' ' + sz + 'px ' + family;
+    if ('letterSpacing' in ctx) ctx.letterSpacing = spacing + 'px';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
 
-    // Word wrap cleanly
+    var maxLineW = w * 0.86;
     var words = txt.split(/\s+/);
     var lines = [];
     var cur = '';
     for (var i = 0; i < words.length; i++) {
       var test = cur ? (cur + ' ' + words[i]) : words[i];
-      if (ctx.measureText(test).width > 1640 && cur) {
+      if (ctx.measureText(test).width > maxLineW && cur) {
         lines.push(cur);
         cur = words[i];
       } else {
@@ -1530,21 +1669,21 @@
     }
     if (cur) lines.push(cur);
 
-    var lineHeight = sz * 1.24;
+    var lineHeight = sz * 1.28;
     var startY = yCenter - ((lines.length - 1) * lineHeight) / 2;
 
     if (style === 'pill_dark' || style === 'pill_light') {
       var maxW = 0;
       lines.forEach(function (ln) { maxW = Math.max(maxW, ctx.measureText(ln).width); });
-      var pw = maxW + 64;
-      var ph = lines.length * lineHeight + 28;
-      var px = 960 - pw / 2;
+      var pw = maxW + 40 * scale;
+      var ph = lines.length * lineHeight + 18 * scale;
+      var px = w / 2 - pw / 2;
       var py = yCenter - ph / 2;
       ctx.save();
-      ctx.globalAlpha = alpha * 0.86;
+      ctx.globalAlpha = alpha * 0.84;
       ctx.fillStyle = accentColor;
       ctx.beginPath();
-      ctx.roundRect ? ctx.roundRect(px, py, pw, ph, 18) : ctx.rect(px, py, pw, ph);
+      ctx.roundRect ? ctx.roundRect(px, py, pw, ph, 12 * scale) : ctx.rect(px, py, pw, ph);
       ctx.fill();
       ctx.restore();
     }
@@ -1552,9 +1691,9 @@
     lines.forEach(function (ln, idx) {
       var ly = startY + idx * lineHeight;
       if (opts.shadow) {
-        ctx.shadowColor = 'rgba(0, 0, 0, 0.82)';
-        ctx.shadowBlur = style === 'cinematic_soft' ? 16 : 10;
-        ctx.shadowOffsetY = 3;
+        ctx.shadowColor = 'rgba(0, 0, 0, 0.85)';
+        ctx.shadowBlur = (style === 'cinematic_soft' ? 14 : 8) * scale;
+        ctx.shadowOffsetY = 2 * scale;
       } else {
         ctx.shadowColor = 'transparent';
         ctx.shadowBlur = 0;
@@ -1563,12 +1702,27 @@
         ctx.lineWidth = strokeW * 2;
         ctx.lineJoin = 'round';
         ctx.strokeStyle = accentColor;
-        ctx.strokeText(ln, 960, ly);
+        ctx.strokeText(ln, w / 2, ly);
       }
       ctx.fillStyle = textColor;
-      ctx.fillText(ln, 960, ly);
+      ctx.fillText(ln, w / 2, ly);
     });
+  }
 
+  function renderSubtitleLivePreview() {
+    var cv = $('subLivePreviewCanvas');
+    if (!cv) return;
+    var sample = (tkState.subtitles.length && tkState.subtitles[0].text)
+      ? tkState.subtitles[0].text
+      : 'Hôm nay là một ngày thật đáng nhớ';
+    drawStyledSubtitleCanvas(cv, sample, getSubtitleStyleOptions(), 0.72);
+  }
+
+  function renderSubtitlePng(text, styleOpts) {
+    var canvas = document.createElement('canvas');
+    canvas.width = 1920;
+    canvas.height = 1080;
+    drawStyledSubtitleCanvas(canvas, text, styleOpts, 1);
     var dataUrl = canvas.toDataURL('image/png');
     return Buffer.from(dataUrl.replace(/^data:image\/png;base64,/, ''), 'base64');
   }
@@ -1654,21 +1808,15 @@
       return;
     }
     saveSubtitleSettings();
-    var styleOpts = {
-      style: $('subStyleSelect').value,
-      fontSize: Number($('subFontSizeInput').value) || 58,
-      posY: Number($('subPosYInput').value) || 86,
-      opacityPct: Number($('subOpacityInput').value) || 100,
-      textColor: $('subTextColorInput').value || '#ffffff',
-      accentColor: $('subAccentColorInput').value || '#000000',
-      strokeWidth: Number($('subStrokeWidthInput').value) || 0,
-      bold: $('subBoldCheck').checked,
-      italic: $('subItalicCheck').checked,
-      uppercase: $('subUpperCheck').checked,
-      shadow: $('subShadowCheck').checked
-    };
+    var styleOpts = getSubtitleStyleOptions();
+    var outFmt = $('subOutputFormatSelect') ? $('subOutputFormatSelect').value : 'png';
     var trackNum = Number($('subVideoTrackInput').value) || 4;
-    var mogrtPath = $('subMogrtInput').value.trim();
+    var mogrtPath = outFmt === 'mogrt' ? $('subMogrtInput').value.trim() : '';
+    if (outFmt === 'mogrt' && !mogrtPath) {
+      appBridge.showToast('Bạn đang chọn xuất dạng Graphic / MOGRT — hãy chọn file .mogrt mẫu trước (hoặc đổi về PNG).', 'error');
+      return;
+    }
+    var addCrossDissolve = $('subDissolveCheck') ? $('subDissolveCheck').checked : false;
     var targetList = previewOneOnly ? [tkState.subtitles[0]] : tkState.subtitles;
 
     if (!appBridge.isCEP) {
@@ -1708,6 +1856,7 @@
           mogrtPath: mogrtPath,
           replacePrevious: replacePrev,
           demoTransform: tkState.subDemoTransform,
+          addCrossDissolve: addCrossDissolve,
           items: items
         })) + ')'
       );
