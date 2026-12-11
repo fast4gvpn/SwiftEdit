@@ -2924,7 +2924,8 @@ function dowstreamInsertSubtitleGraphicsBatch(payloadJson) {
     var trackIdx = Math.max(0, Math.min(seq.videoTracks.numTracks - 1, (Number(payload.trackNumber) || seq.videoTracks.numTracks) - 1));
     var mogrtPath = payload.mogrtPath || '';
     var demoTransform = payload.demoTransform || null;
-    var addCrossDissolve = Boolean(payload.addCrossDissolve);
+    var fadeIn = Boolean(payload.fadeIn);
+    var fadeOut = Boolean(payload.fadeOut || payload.addCrossDissolve);
     var deletedPaths = [];
 
     if (payload.replacePrevious) {
@@ -2959,6 +2960,17 @@ function dowstreamInsertSubtitleGraphicsBatch(payloadJson) {
               }
             }
           } catch (_tM) {}
+          if (fadeIn || fadeOut) {
+            try {
+              var qeSeqM = _etEnsureQE();
+              var qeItemM = _etGetQeTrackItem(qeSeqM, false, trackIdx, mgtClip.start.ticks);
+              var cdM = qe.project.getVideoTransitionByName('Cross Dissolve');
+              if (qeItemM && cdM) {
+                if (fadeIn) qeItemM.addTransition(cdM, true, '00;00;00;06');
+                if (fadeOut) qeItemM.addTransition(cdM, false, '00;00;00;06');
+              }
+            } catch (_cdMErr) {}
+          }
           inserted++;
         }
       }
@@ -2996,12 +3008,15 @@ function dowstreamInsertSubtitleGraphicsBatch(payloadJson) {
         if (cl && Math.abs(Number(cl.start.seconds) - Number(it.startSec)) < 0.04) {
           try { cl.end = _etMakeTime(Number(it.endSec)); } catch (_eEnd) {}
           if (demoTransform) _etApplyDemoTransformToClip(cl, demoTransform);
-          if (addCrossDissolve) {
+          if (fadeIn || fadeOut) {
             try {
               var qeSeqSub = _etEnsureQE();
               var qeSubItem = _etGetQeTrackItem(qeSeqSub, false, trackIdx, cl.start.ticks);
               var cd = qe.project.getVideoTransitionByName('Cross Dissolve');
-              if (qeSubItem && cd) qeSubItem.addTransition(cd, false, '00;00;00;06');
+              if (qeSubItem && cd) {
+                if (fadeIn) qeSubItem.addTransition(cd, true, '00;00;00;06');
+                if (fadeOut) qeSubItem.addTransition(cd, false, '00;00;00;06');
+              }
             } catch (_cdErr) {}
           }
           break;

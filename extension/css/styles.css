@@ -1508,23 +1508,115 @@ html, body {
   flex-shrink: 0;
 }
 
+.sub-cue-dur {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 10px;
+  color: #a7f3d0;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.sub-track-field {
+  flex: 0 0 114px !important;
+}
+
+.sub-track-field input {
+  min-width: 56px;
+  text-align: center;
+}
+
+.sub-preview-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
 .sub-live-preview {
   width: 100%;
-  height: 68px;
+  height: 92px;
   background: linear-gradient(180deg, #1b1d24 0%, #0e0f14 100%);
   border: 1px solid var(--border-subtle);
   border-radius: 6px;
   display: block;
+  cursor: ns-resize;
 }
 
-.sub-color-input {
-  height: 24px;
-  width: 34px;
-  padding: 1px;
-  background: none;
+.sub-preview-sample {
+  font-size: 11px;
+  opacity: 0.9;
+}
+
+.sub-color-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 26px;
+  padding: 0 8px;
+  background: var(--bg-input, #1e2028);
   border: 1px solid var(--border-subtle);
-  border-radius: 4px;
+  border-radius: 5px;
+  color: var(--text-primary, #f3f4f6);
   cursor: pointer;
+  font-size: 11px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+.sub-color-trigger:hover {
+  border-color: var(--accent, #3b82f6);
+}
+
+.sub-color-dot {
+  width: 14px;
+  height: 14px;
+  border-radius: 3px;
+  border: 1px solid rgba(255, 255, 255, 0.45);
+  display: inline-block;
+  flex-shrink: 0;
+}
+
+.sub-color-popover {
+  position: relative;
+  background: #181a22;
+  border: 1px solid rgba(96, 165, 250, 0.45);
+  border-radius: 8px;
+  padding: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.55);
+}
+
+.sub-color-popover.hidden {
+  display: none;
+}
+
+.sub-cp-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: #e5e7eb;
+}
+
+.sub-cp-body {
+  display: flex;
+  gap: 8px;
+  align-items: stretch;
+}
+
+.sub-cp-sv,
+.sub-cp-hue {
+  border-radius: 4px;
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  cursor: crosshair;
+  display: block;
+}
+
+.sub-cp-footer {
+  display: flex;
+  align-items: center;
+  gap: 6px;
 }
 
 .sub-swatch-bar {

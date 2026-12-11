@@ -621,8 +621,8 @@
               <div class="jobs-queue-header" style="margin-bottom:4px">
                 <div class="tool-card-title" style="margin:0">💬 Chỉnh Câu &amp; Tạo Graphic Lên Timeline</div>
                 <div class="recent-actions">
-                  <button class="mini-btn" id="subShiftAllMinusBtn" type="button" title="Dịch toàn bộ câu lùi 0.5s">-0.5s</button>
-                  <button class="mini-btn" id="subShiftAllPlusBtn" type="button" title="Dịch toàn bộ câu tiến 0.5s">+0.5s</button>
+                  <button class="mini-btn" id="subShiftAllMinusBtn" type="button" title="Giảm độ dài toàn bộ câu 0.3s">-0.3s</button>
+                  <button class="mini-btn" id="subShiftAllPlusBtn" type="button" title="Tăng độ dài toàn bộ câu 0.3s">+0.3s</button>
                   <button class="mini-btn" id="subSplitBtn" type="button" title="Tách các câu dài theo Max chữ/dòng">✂️ Tách</button>
                   <button class="mini-btn" id="subExportSrtBtn" type="button" title="Xuất ra file .SRT">📄 .SRT</button>
                 </div>
@@ -634,42 +634,58 @@
 
               <details class="artlist-bar" id="subStyleDetails" style="margin-top:4px">
                 <summary id="subStyleSummary">🎨 Tùy chỉnh Font máy, kiểu chữ Cinematic, màu sắc, xuất PNG/MOGRT...</summary>
-                <div class="artlist-bar-body" style="display:flex;flex-direction:column;gap:6px">
-                  <canvas id="subLivePreviewCanvas" width="640" height="110" class="sub-live-preview"></canvas>
+                <div class="artlist-bar-body" style="display:flex;flex-direction:column;gap:7px;position:relative">
+                  <div class="sub-preview-wrap">
+                    <canvas id="subLivePreviewCanvas" width="640" height="148" class="sub-live-preview" title="Kéo lên/xuống trực tiếp trên khung này để chỉnh Vị trí Y%"></canvas>
+                    <input type="text" id="subPreviewSampleInput" class="text-input small sub-preview-sample" placeholder="Gõ chữ xem thử trực tiếp..." />
+                  </div>
                   <div class="tool-row">
                     <select id="subOutputFormatSelect" class="text-input small flex-1" title="Chọn dạng xuất lên Timeline">
                       <option value="png">Xuất dạng Ảnh PNG trong suốt (Giữ 100% Font/Màu)</option>
                       <option value="mogrt">Xuất dạng Graphic / MOGRT (Chỉnh trực tiếp Premiere)</option>
                     </select>
-                    <label class="mini-field" style="flex:0 0 74px"><span>Track V</span><input type="number" id="subVideoTrackInput" class="text-input small" value="4" min="1" max="16" /></label>
+                    <label class="mini-field sub-track-field"><span>Track V</span><input type="number" id="subVideoTrackInput" class="text-input small" value="4" min="1" max="16" /></label>
                   </div>
                   <div class="tool-row">
-                    <select id="subStyleSelect" class="text-input small flex-1">
-                      <option value="cinematic_soft">Chữ Trắng Bóng Mờ (Cinematic)</option>
-                      <option value="outline">Trắng Viền Mỏng (Chuẩn)</option>
-                      <option value="yellow_shadow">Chữ Vàng Bóng Đổ (Nổi Bật)</option>
-                      <option value="pill_dark">Nền Đen Bo Góc (Chữ Vàng)</option>
-                      <option value="pill_light">Nền Trắng Chữ Đen (Tối Giản)</option>
+                    <select id="subStyleSelect" class="text-input small flex-1" title="Chọn nhanh mẫu chữ (Preset)">
+                      <option value="cinematic_soft">Mẫu: Chữ Trắng Bóng Mờ (Cinematic)</option>
+                      <option value="outline">Mẫu: Trắng Viền Mỏng (Chuẩn)</option>
+                      <option value="yellow_shadow">Mẫu: Chữ Vàng Bóng Đổ (Nổi Bật)</option>
+                      <option value="pill_dark">Mẫu: Nền Đen Bo Góc (Chữ Vàng)</option>
+                      <option value="pill_light">Mẫu: Nền Trắng Chữ Đen (Tối Giản)</option>
+                    </select>
+                    <select id="subAlignSelect" class="text-input small" style="flex:0 0 92px" title="Căn lề chữ">
+                      <option value="center">Căn giữa</option>
+                      <option value="left">Căn trái</option>
+                      <option value="right">Căn phải</option>
                     </select>
                   </div>
-                  <div class="tool-row">
-                    <input type="text" id="subFontSearchInput" class="text-input small" style="flex:0 0 110px" placeholder="Tìm font..." />
-                    <select id="subFontSelect" class="text-input small flex-1" title="Danh sách Font đã cài trên máy">
+                  <div class="tool-row" style="align-items:center">
+                    <span class="hint-text" style="min-width:54px;white-space:nowrap">Font chữ:</span>
+                    <input type="text" id="subFontSearchInput" class="text-input small" style="flex:0 0 96px" placeholder="Tìm font..." title="Gõ để lọc font, bấm ↑ / ↓ để đổi font xem thử" />
+                    <select id="subFontSelect" class="text-input small flex-1" title="Danh sách Font đã cài trên máy (bấm ↑ / ↓ để lướt nhanh)">
                       <option value="Helvetica Neue">Helvetica Neue</option>
                     </select>
+                    <button type="button" class="mini-btn" id="subFontPrevBtn" title="Font trước (↑)">▲</button>
+                    <button type="button" class="mini-btn" id="subFontNextBtn" title="Font tiếp theo (↓)">▼</button>
                   </div>
                   <div class="tool-row">
                     <label class="mini-field flex-1"><span>Cỡ chữ</span><input type="number" id="subFontSizeInput" class="text-input small" value="30" min="16" max="120" /></label>
-                    <label class="mini-field flex-1" title="Vị trí theo chiều dọc khung hình (86% = sát dưới chuẩn)"><span>Vị trí Y%</span><input type="number" id="subPosYInput" class="text-input small" value="86" min="15" max="95" /></label>
+                    <label class="mini-field flex-1" title="Vị trí theo chiều dọc khung hình (hoặc kéo trực tiếp trên khung Preview)"><span>Vị trí Y%</span><input type="number" id="subPosYInput" class="text-input small" value="86" min="15" max="95" /></label>
                     <label class="mini-field flex-1" title="Độ mờ chữ/nền (100% = rõ nét)"><span>Độ mờ %</span><input type="number" id="subOpacityInput" class="text-input small" value="100" min="15" max="100" step="5" /></label>
                   </div>
                   <div class="tool-row">
                     <label class="mini-field flex-1"><span>Viền (px)</span><input type="number" id="subStrokeWidthInput" class="text-input small" value="2" min="0" max="16" /></label>
                     <label class="mini-field flex-1" title="Khoảng cách giãn giữa các chữ (Cinematic: 1–4px)"><span>Giãn chữ</span><input type="number" id="subLetterSpacingInput" class="text-input small" value="1" min="0" max="16" /></label>
+                    <label class="mini-field flex-1" title="Khoảng cách giữa các dòng chữ"><span>Giãn dòng</span><input type="number" id="subLineHeightInput" class="text-input small" value="1.28" min="0.9" max="2.2" step="0.05" /></label>
                   </div>
                   <div class="tool-row" style="align-items:center">
-                    <span class="hint-text" style="min-width:54px">Màu chữ:</span>
-                    <input type="color" id="subTextColorInput" value="#ffffff" class="sub-color-input" />
+                    <span class="hint-text" style="min-width:56px">Màu chữ:</span>
+                    <button type="button" class="sub-color-trigger" id="subTextColorBtn" title="Bấm để mở bảng chọn tất cả các màu">
+                      <span class="sub-color-dot" id="subTextColorDot" style="background:#ffffff"></span>
+                      <span class="sub-color-hex" id="subTextColorHex">#FFFFFF</span>
+                    </button>
+                    <input type="hidden" id="subTextColorInput" value="#ffffff" />
                     <div class="sub-swatch-bar" data-target="subTextColorInput">
                       <button type="button" class="sub-swatch" data-color="#ffffff" style="background:#ffffff" title="Trắng"></button>
                       <button type="button" class="sub-swatch" data-color="#facc15" style="background:#facc15" title="Vàng"></button>
@@ -680,8 +696,12 @@
                     </div>
                   </div>
                   <div class="tool-row" style="align-items:center">
-                    <span class="hint-text" style="min-width:54px">Viền/Nền:</span>
-                    <input type="color" id="subAccentColorInput" value="#000000" class="sub-color-input" />
+                    <span class="hint-text" style="min-width:56px">Viền/Nền:</span>
+                    <button type="button" class="sub-color-trigger" id="subAccentColorBtn" title="Bấm để mở bảng chọn tất cả các màu">
+                      <span class="sub-color-dot" id="subAccentColorDot" style="background:#000000"></span>
+                      <span class="sub-color-hex" id="subAccentColorHex">#000000</span>
+                    </button>
+                    <input type="hidden" id="subAccentColorInput" value="#000000" />
                     <div class="sub-swatch-bar" data-target="subAccentColorInput">
                       <button type="button" class="sub-swatch" data-color="#000000" style="background:#000000" title="Đen"></button>
                       <button type="button" class="sub-swatch" data-color="#18181b" style="background:#18181b" title="Than"></button>
@@ -690,12 +710,30 @@
                       <button type="button" class="sub-swatch" data-color="#7f1d1d" style="background:#7f1d1d" title="Đỏ đậm"></button>
                     </div>
                   </div>
-                  <div class="tool-row" style="flex-wrap:wrap;gap:10px">
+
+                  <div class="sub-color-popover hidden" id="subColorPickerPopover">
+                    <div class="sub-cp-header">
+                      <span id="subCpTitle">Chọn màu</span>
+                      <button type="button" class="mini-btn" id="subCpCloseBtn">✕</button>
+                    </div>
+                    <div class="sub-cp-body">
+                      <canvas id="subCpSvCanvas" width="210" height="130" class="sub-cp-sv"></canvas>
+                      <canvas id="subCpHueCanvas" width="22" height="130" class="sub-cp-hue"></canvas>
+                    </div>
+                    <div class="sub-cp-footer">
+                      <span class="sub-color-dot" id="subCpPreviewDot" style="background:#ffffff"></span>
+                      <input type="text" id="subCpHexInput" class="text-input small flex-1" value="#FFFFFF" maxlength="7" />
+                    </div>
+                  </div>
+
+                  <div class="tool-row" style="flex-wrap:wrap;gap:8px 12px">
                     <label class="checkbox-row" style="margin:0"><input type="checkbox" id="subBoldCheck" /><span>In đậm</span></label>
                     <label class="checkbox-row" style="margin:0"><input type="checkbox" id="subItalicCheck" /><span>In nghiêng</span></label>
                     <label class="checkbox-row" style="margin:0"><input type="checkbox" id="subUpperCheck" /><span>Viết hoa</span></label>
                     <label class="checkbox-row" style="margin:0"><input type="checkbox" id="subShadowCheck" checked /><span>Bóng đổ</span></label>
-                    <label class="checkbox-row" style="margin:0"><input type="checkbox" id="subDissolveCheck" /><span>Fade mượt</span></label>
+                    <label class="checkbox-row" style="margin:0"><input type="checkbox" id="subBgBoxCheck" /><span>Nền bo góc</span></label>
+                    <label class="checkbox-row" style="margin:0"><input type="checkbox" id="subFadeInCheck" checked /><span>Fade đầu mượt</span></label>
+                    <label class="checkbox-row" style="margin:0"><input type="checkbox" id="subFadeOutCheck" checked /><span>Fade cuối mượt</span></label>
                   </div>
                   <div class="setting-row" id="subMogrtRow">
                     <input type="text" id="subMogrtInput" class="text-input small" placeholder="File .mogrt mẫu (bắt buộc nếu chọn xuất Graphic/MOGRT)..." />
