@@ -23,6 +23,15 @@
       </nav>
 
       <div class="topbar-actions">
+        <select id="globalLayoutSelect" class="layout-select" title="Chọn bố cục chia cột toàn Plugin (tự co về 1x1 khi thu nhỏ cửa sổ)">
+          <option value="auto">Bố cục: Auto</option>
+          <option value="1x1">1×1 (Trên–Dưới)</option>
+          <option value="50-50">1×2 (50 / 50)</option>
+          <option value="30-70">1×2 (30 / 70)</option>
+          <option value="35-65">1×2 (35 / 65)</option>
+          <option value="70-30">1×2 (70 / 30)</option>
+          <option value="1x3">1×3 (3 cột)</option>
+        </select>
         <button class="icon-pill-btn" id="recentToggleBtn" type="button" title="Recent downloads">
           <span>Recent</span>
           <span class="count-badge" id="recentCount">0</span>
@@ -564,9 +573,11 @@
 
         <!-- SUBTAB: AI SUBTITLES (CAPCUT STYLE) -->
         <div class="toolkit-pane" id="subtab-subtitles">
-          <div class="toolkit-grid">
+          <div class="toolkit-grid subtitles-grid">
             <div class="tool-card">
-              <div class="tool-card-title">🎙️ Chuyển Âm Thanh Thành Text (Phụ Đề Tự Động)</div>
+              <details id="subTranscribeDetails" open>
+                <summary class="tool-card-title" style="cursor:pointer;margin-bottom:0">🎙️ Chuyển Âm Thanh Thành Text (Bấm để thu gọn / mở)</summary>
+                <div style="display:flex;flex-direction:column;gap:8px;margin-top:8px">
               <div class="tool-row">
                 <select id="subSourceScopeSelect" class="text-input small flex-1">
                   <option value="selected">Các clip Audio đang chọn trên Timeline</option>
@@ -615,6 +626,8 @@
               </details>
 
               <button class="primary-btn small" id="runTranscribeBtn" type="button">🎙️ Chuyển Giọng Nói Thành Text</button>
+                </div>
+              </details>
             </div>
 
             <div class="tool-card">

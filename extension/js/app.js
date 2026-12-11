@@ -318,10 +318,17 @@
     box.textContent = message;
     box.className = 'toast ' + (type || '');
     box.classList.remove('hidden');
+    if (!box._clickBound) {
+      box._clickBound = true;
+      box.addEventListener('click', function () {
+        clearTimeout(showToast._timer);
+        box.classList.add('hidden');
+      });
+    }
     clearTimeout(showToast._timer);
     showToast._timer = setTimeout(function () {
       box.classList.add('hidden');
-    }, 5000);
+    }, 4000);
   }
 
   function formatViews(num) {

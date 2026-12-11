@@ -25,6 +25,7 @@
     subtitles: [],
     subClipTextMap: {},
     subSyncBusy: false,
+    subAutoSyncArmed: false,
     subDemoTransform: null,
     systemFonts: ['Helvetica Neue', 'Arial', 'Times New Roman', 'Georgia'],
     ease: {
@@ -1457,6 +1458,21 @@
         }
       });
     });
+    var LAYOUT_KEY = 'swiftedit.globalLayout.v1';
+    var applyGlobalLayout = function (mode) {
+      var m = mode || 'auto';
+      document.body.setAttribute('data-layout', m);
+      if ($('globalLayoutSelect')) $('globalLayoutSelect').value = m;
+    };
+    try { applyGlobalLayout(localStorage.getItem(LAYOUT_KEY) || 'auto'); } catch (_) { applyGlobalLayout('auto'); }
+    if ($('globalLayoutSelect')) {
+      $('globalLayoutSelect').addEventListener('change', function () {
+        var val = $('globalLayoutSelect').value || 'auto';
+        applyGlobalLayout(val);
+        try { localStorage.setItem(LAYOUT_KEY, val); } catch (_) {}
+      });
+    }
+
     if ($('subSyncTimelineBtn')) {
       $('subSyncTimelineBtn').addEventListener('click', function () {
         syncSubtitlesFromTimeline(false);
@@ -1465,7 +1481,7 @@
     setInterval(function () {
       var chk = $('subAutoSyncCheck');
       var tab = $('subtab-subtitles');
-      if (!chk || !chk.checked || !tab || tab.classList.contains('hidden')) return;
+      if (!chk || !chk.checked || !tkState.subAutoSyncArmed || !tab || tab.classList.contains('hidden')) return;
       if (!tkState.subtitles.length && !Object.keys(tkState.subClipTextMap).length) return;
       syncSubtitlesFromTimeline(true);
     }, 2500);
@@ -2342,6 +2358,7 @@
   }
 
   async function handleTranscribeAudio() {
+    tkState.subAutoSyncArmed = false;
     saveSubtitleSettings();
     var scope = $('subSourceScopeSelect').value;
     var trackNum = Number($('subTrackInput').value) || 1;
@@ -2405,6 +2422,7 @@
           });
 
       tkState.subtitles = speechEngine.splitLongCaptions(res.segments || [], maxChars);
+      tkState.subAutoSyncArmed = false;
       renderSubtitleCues();
       appBridge.showToast('🎙️ Đã nhận diện xong ' + tkState.subtitles.length + ' câu phụ đề!', 'success');
     } catch (err) {
@@ -2485,6 +2503,7 @@
       if (res.deletedPaths && res.deletedPaths.length) {
         cleanupDeletedSubtitleFiles(res.deletedPaths);
       }
+      tkState.subAutoSyncArmed = true;
       appBridge.showToast('✨ Đã chèn ' + res.inserted + ' Graphic phụ đề lên Track ' + res.track + '!', 'success');
     } catch (err) {
       appBridge.showToast(err.message || 'Tạo Graphic phụ đề thất bại.', 'error');
@@ -2549,6 +2568,7 @@
       } else if (!silent) {
         appBridge.showToast('✅ Bảng câu đã khớp với Timeline (' + next.length + ' câu).', 'info');
       }
+      if (!silent) tkState.subAutoSyncArmed = true;
     } catch (err) {
       if (!silent) appBridge.showToast(err.message || 'Đồng bộ Timeline thất bại.', 'error');
     } finally {

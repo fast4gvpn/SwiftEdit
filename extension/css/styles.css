@@ -874,16 +874,19 @@ html, body {
 .toast {
   position: fixed;
   bottom: 14px;
-  left: 14px;
+  left: auto;
   right: 14px;
+  max-width: min(46%, 380px);
+  min-width: 200px;
   z-index: 200;
-  padding: 10px 12px;
+  padding: 9px 12px;
   border-radius: var(--radius-sm);
-  font-size: 12.5px;
+  font-size: 12px;
   font-weight: 500;
   background: #25252d;
   border: 1px solid var(--border-strong);
   box-shadow: 0 12px 32px rgba(0, 0, 0, 0.65);
+  cursor: pointer;
 }
 
 .toast.success {
@@ -1099,6 +1102,17 @@ html, body {
   display: flex;
 }
 
+.layout-select {
+  height: 28px;
+  padding: 0 8px;
+  border-radius: 6px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  font-size: 11px;
+  cursor: pointer;
+}
+
 .toolkit-grid {
   display: grid;
   grid-template-columns: 1fr;
@@ -1108,6 +1122,33 @@ html, body {
 @media (min-width: 720px) {
   .toolkit-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  body[data-layout="auto"] .subtitles-grid {
+    grid-template-columns: 1fr;
+  }
+  body[data-layout="1x1"] .toolkit-grid {
+    grid-template-columns: 1fr;
+  }
+  body[data-layout="50-50"] .toolkit-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  body[data-layout="30-70"] .toolkit-grid {
+    grid-template-columns: minmax(0, 30fr) minmax(0, 70fr);
+  }
+  body[data-layout="35-65"] .toolkit-grid {
+    grid-template-columns: minmax(0, 35fr) minmax(0, 65fr);
+  }
+  body[data-layout="70-30"] .toolkit-grid {
+    grid-template-columns: minmax(0, 70fr) minmax(0, 30fr);
+  }
+  body[data-layout="1x3"] .toolkit-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (min-width: 980px) {
+  body[data-layout="1x3"] .toolkit-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
   }
 }
 
