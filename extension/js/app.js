@@ -353,9 +353,14 @@
 
   async function readClipboardText() {
     if (hasNode && childProcess) {
+      var utf8Env = Object.assign({}, process.env, {
+        LANG: 'en_US.UTF-8',
+        LC_ALL: 'en_US.UTF-8',
+        LC_CTYPE: 'en_US.UTF-8'
+      });
       var fromPbpaste = await new Promise(function (resolve) {
-        childProcess.execFile('pbpaste', function (err, stdout) {
-          resolve(!err && stdout ? stdout.trim() : '');
+        childProcess.execFile('pbpaste', [], { env: utf8Env, encoding: 'utf8' }, function (err, stdout) {
+          resolve(!err && stdout ? String(stdout).replace(/[\r\n]+$/, '') : '');
         });
       });
       if (fromPbpaste) return fromPbpaste;
@@ -363,14 +368,14 @@
     if (navigator.clipboard && navigator.clipboard.readText) {
       try {
         var fromNav = await navigator.clipboard.readText();
-        if (fromNav) return fromNav.trim();
+        if (fromNav) return String(fromNav).replace(/[\r\n]+$/, '');
       } catch (_) {}
     }
     if (!isCEP) {
       try {
         var res = await fetch('/api/clipboard');
         var data = await res.json();
-        return (data.text || '').trim();
+        return String(data.text || '').replace(/[\r\n]+$/, '');
       } catch (_) {}
     }
     return '';

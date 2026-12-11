@@ -621,6 +621,7 @@
               <div class="jobs-queue-header" style="margin-bottom:4px">
                 <div class="tool-card-title" style="margin:0">💬 Chỉnh Câu &amp; Tạo Graphic Lên Timeline</div>
                 <div class="recent-actions">
+                  <button class="mini-btn" id="subSyncTimelineBtn" type="button" title="Đồng bộ vị trí, độ dài & thứ tự từ các clip SwiftSub_ trên Timeline về bảng">🔄 Sync TL</button>
                   <button class="mini-btn" id="subAddCueBtn" type="button" title="Thêm 1 câu phụ đề mới ở cuối">+ Thêm</button>
                   <button class="mini-btn" id="subPosAllMinusBtn" type="button" title="Dịch toàn bộ thời gian xuất hiện trên Timeline lùi 0.3s">◀0.3</button>
                   <button class="mini-btn" id="subPosAllPlusBtn" type="button" title="Dịch toàn bộ thời gian xuất hiện trên Timeline tiến 0.3s">0.3▶</button>
@@ -764,6 +765,10 @@
               <label class="checkbox-row" style="margin:0">
                 <input type="checkbox" id="subReplaceOldCheck" checked />
                 <span>Xóa sạch phụ đề cũ (cả Timeline, Bin &amp; file PNG trên máy) khi tạo lại</span>
+              </label>
+              <label class="checkbox-row" style="margin:0">
+                <input type="checkbox" id="subAutoSyncCheck" checked />
+                <span>Tự đồng bộ vị trí, độ dài &amp; thứ tự khi bạn chỉnh trên Timeline</span>
               </label>
               <div class="action-row">
                 <button class="accent-btn small flex-1" id="applySubGraphicsBtn" type="button">✨ Tạo Graphic Phụ Đề Lên Timeline</button>

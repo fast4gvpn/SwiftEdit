@@ -23,6 +23,8 @@
     effectsLoaded: false,
     duckUndoSnapshot: null,
     subtitles: [],
+    subClipTextMap: {},
+    subSyncBusy: false,
     subDemoTransform: null,
     systemFonts: ['Helvetica Neue', 'Arial', 'Times New Roman', 'Georgia'],
     ease: {
@@ -1455,6 +1457,18 @@
         }
       });
     });
+    if ($('subSyncTimelineBtn')) {
+      $('subSyncTimelineBtn').addEventListener('click', function () {
+        syncSubtitlesFromTimeline(false);
+      });
+    }
+    setInterval(function () {
+      var chk = $('subAutoSyncCheck');
+      var tab = $('subtab-subtitles');
+      if (!chk || !chk.checked || !tab || tab.classList.contains('hidden')) return;
+      if (!tkState.subtitles.length && !Object.keys(tkState.subClipTextMap).length) return;
+      syncSubtitlesFromTimeline(true);
+    }, 2500);
     if ($('subAddCueBtn')) {
       $('subAddCueBtn').addEventListener('click', function () {
         var lastEnd = tkState.subtitles.length ? tkState.subtitles[tkState.subtitles.length - 1].end : 0;
@@ -2444,8 +2458,11 @@
         var outDir = nodePath.join(os.homedir(), process.platform === 'win32' ? 'Videos' : 'Movies', 'SwiftEdit', 'Subtitles', 'Batch_' + batchId);
         fs.mkdirSync(outDir, { recursive: true });
         targetList.forEach(function (cue, i) {
-          var p = nodePath.join(outDir, 'SwiftSub_' + batchId + '_' + String(i + 1).padStart(3, '0') + '.png');
+          var fileName = 'SwiftSub_' + batchId + '_' + String(i + 1).padStart(3, '0') + '.png';
+          var p = nodePath.join(outDir, fileName);
           fs.writeFileSync(p, renderSubtitlePng(cue.text, styleOpts));
+          cue.clipName = fileName;
+          tkState.subClipTextMap[fileName] = cue.text;
           items.push({ startSec: cue.start, endSec: cue.end, text: cue.text, pngPath: p });
         });
       }
@@ -2474,6 +2491,68 @@
     } finally {
       btn.disabled = false;
       btn.textContent = oldLabel;
+    }
+  }
+
+  async function syncSubtitlesFromTimeline(silent) {
+    if (!appBridge || !appBridge.isCEP || tkState.subSyncBusy) return;
+    if (silent) {
+      var activeEl = document.activeElement;
+      var cueBox = $('subCueList');
+      if (activeEl && cueBox && cueBox.contains(activeEl)) return;
+    }
+    tkState.subSyncBusy = true;
+    try {
+      var trackNum = Number($('subVideoTrackInput') && $('subVideoTrackInput').value) || 0;
+      var res = await appBridge.evalPremiere(
+        'dowstreamSyncSubtitlesFromTimeline(' + JSON.stringify(JSON.stringify({ trackNumber: trackNum })) + ')'
+      );
+      if (!res || !res.ok || !res.clips) {
+        if (!silent) appBridge.showToast((res && res.error) || 'Không đọc được phụ đề trên Timeline.', 'error');
+        return;
+      }
+      if (!res.clips.length) {
+        if (!silent) appBridge.showToast('Không tìm thấy clip SwiftSub_ nào trên Timeline.', 'info');
+        return;
+      }
+
+      var oldByName = {};
+      tkState.subtitles.forEach(function (c) {
+        if (c.clipName) oldByName[c.clipName] = c.text;
+      });
+
+      var next = res.clips.map(function (cl, idx) {
+        var txt = oldByName[cl.name] !== undefined
+          ? oldByName[cl.name]
+          : (tkState.subClipTextMap[cl.name] !== undefined
+              ? tkState.subClipTextMap[cl.name]
+              : (tkState.subtitles[idx] ? tkState.subtitles[idx].text : cl.name));
+        return {
+          id: idx + 1,
+          start: Number(cl.startSec.toFixed(2)),
+          end: Number(cl.endSec.toFixed(2)),
+          text: txt,
+          clipName: cl.name
+        };
+      });
+
+      var changed = next.length !== tkState.subtitles.length || next.some(function (n, i) {
+        var o = tkState.subtitles[i];
+        return !o || Math.abs(n.start - o.start) > 0.04 || Math.abs(n.end - o.end) > 0.04 || n.clipName !== o.clipName;
+      });
+
+      if (changed) {
+        tkState.subtitles = next;
+        renderSubtitleCues();
+        renderSubtitleLivePreview();
+        if (!silent) appBridge.showToast('🔄 Đã đồng bộ ' + next.length + ' câu từ Timeline!', 'success');
+      } else if (!silent) {
+        appBridge.showToast('✅ Bảng câu đã khớp với Timeline (' + next.length + ' câu).', 'info');
+      }
+    } catch (err) {
+      if (!silent) appBridge.showToast(err.message || 'Đồng bộ Timeline thất bại.', 'error');
+    } finally {
+      tkState.subSyncBusy = false;
     }
   }
 

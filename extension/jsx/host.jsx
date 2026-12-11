@@ -3031,3 +3031,59 @@ function dowstreamInsertSubtitleGraphicsBatch(payloadJson) {
   }
 }
 
+function _etScanSubtitleTrack(seq, tIdx, found) {
+  if (tIdx < 0 || tIdx >= seq.videoTracks.numTracks) return;
+  var tr = seq.videoTracks[tIdx];
+  for (var c = 0; c < tr.clips.numItems; c++) {
+    var cl = tr.clips[c];
+    if (!cl) continue;
+    var nm = String(cl.name || '');
+    var mp = '';
+    try { if (cl.projectItem && cl.projectItem.getMediaPath) mp = String(cl.projectItem.getMediaPath() || ''); } catch (_mErr) {}
+    if (nm.indexOf('SwiftSub_') === 0 || mp.indexOf('SwiftSub_') >= 0) {
+      var baseNm = nm;
+      if (baseNm.indexOf('SwiftSub_') !== 0 && mp) {
+        var parts = mp.split(/[\\\/]/);
+        baseNm = parts[parts.length - 1] || nm;
+      }
+      found.push({
+        name: baseNm,
+        mediaPath: mp,
+        startSec: Number(Number(cl.start.seconds).toFixed(3)),
+        endSec: Number(Number(cl.end.seconds).toFixed(3)),
+        trackNumber: tIdx + 1
+      });
+    }
+  }
+}
+
+function dowstreamSyncSubtitlesFromTimeline(payloadJson) {
+  try {
+    var seq = app.project ? app.project.activeSequence : null;
+    if (!seq) return _etStringify({ ok: false, error: 'Ch\u01b0a m\u1edf Sequence.' });
+
+    var payload = _etParseJson(payloadJson);
+    var reqTrack = Number(payload.trackNumber) || 0;
+    var found = [];
+
+    if (reqTrack > 0) {
+      _etScanSubtitleTrack(seq, reqTrack - 1, found);
+    }
+    if (!found.length) {
+      for (var t = 0; t < seq.videoTracks.numTracks; t++) {
+        if (reqTrack > 0 && t === reqTrack - 1) continue;
+        _etScanSubtitleTrack(seq, t, found);
+      }
+    }
+
+    found.sort(function (a, b) {
+      if (a.startSec !== b.startSec) return a.startSec - b.startSec;
+      return a.endSec - b.endSec;
+    });
+
+    return _etStringify({ ok: true, clips: found });
+  } catch (e) {
+    return _etStringify({ ok: false, error: String(e) });
+  }
+}
+
