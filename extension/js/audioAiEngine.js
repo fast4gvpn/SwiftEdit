@@ -329,7 +329,9 @@ async function runHarmoChronoOnFile({
   if (ortGlobal.env && ortGlobal.env.wasm) {
     ortGlobal.env.wasm.simd = true;
     ortGlobal.env.wasm.numThreads = 1;
-    ortGlobal.env.wasm.wasmPaths = 'file://' + st.paths.ortDir.replace(/\\/g, '/') + '/';
+    if (typeof process === 'undefined' || !process.versions || !process.versions.node) {
+      ortGlobal.env.wasm.wasmPaths = 'file://' + st.paths.ortDir.replace(/\\/g, '/') + '/';
+    }
   }
 
   let meta = {};

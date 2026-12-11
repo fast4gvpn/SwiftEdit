@@ -419,7 +419,7 @@ test('speechEngine parses SRT, splits long captions, and mixes timeline clips vi
   }
 });
 
-test('audioAiEngine WAV 48kHz roundtrip & HarmoChronoRunner module exports', () => {
+test('audioAiEngine WAV 48kHz roundtrip & HarmoChronoRunner module exports', async () => {
   const runner = require('../extension/js/harmoChronoRunner');
   const audioAi = require('../extension/js/audioAiEngine');
 
@@ -440,6 +440,25 @@ test('audioAiEngine WAV 48kHz roundtrip & HarmoChronoRunner module exports', () 
     const decoded = audioAi.readWavMono48kFloat32(wavPath);
     assert.equal(decoded.length, samples.length);
     assert.ok(Math.abs(decoded[100] - samples[100]) < 0.001);
+
+    if (st.ortReady && st.harmoProReady) {
+      const ort = require(st.paths.ortJs);
+      const outClean = path.join(tmpDir, 'clean.wav');
+      const outRes = path.join(tmpDir, 'res.wav');
+      const bins = engine.resolveBinaries(EXTENSION_ROOT);
+      await audioAi.runHarmoChronoOnFile({
+        inputWav: wavPath,
+        outCleanWav: outClean,
+        outResidualWav: outRes,
+        modelTier: 'pro',
+        wetRatio: 0.7,
+        warmth: false,
+        ffmpegPath: bins.ffmpeg || 'ffmpeg',
+        ortGlobal: ort
+      });
+      assert.ok(fs.existsSync(outClean) && fs.statSync(outClean).size > 44);
+      assert.ok(fs.existsSync(outRes) && fs.statSync(outRes).size > 44);
+    }
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

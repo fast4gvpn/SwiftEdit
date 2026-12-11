@@ -2960,6 +2960,14 @@
 
   /* 7. Audio AI (HarmoChrono 48kHz + Music Stem + Optional 1-Click Speaker Separation) */
   function loadOrtWebRuntime(ortJsPath) {
+    if (appBridge && appBridge.hasNode && appBridge.nodeRequire) {
+      try {
+        var mod = appBridge.nodeRequire(ortJsPath);
+        if (mod && mod.InferenceSession) return Promise.resolve(mod);
+      } catch (e) {
+        return Promise.reject(e);
+      }
+    }
     return new Promise(function (resolve, reject) {
       if (window.ort) return resolve(window.ort);
       var s = document.createElement('script');
