@@ -418,3 +418,29 @@ test('speechEngine parses SRT, splits long captions, and mixes timeline clips vi
     }
   }
 });
+
+test('audioAiEngine WAV 48kHz roundtrip & HarmoChronoRunner module exports', () => {
+  const runner = require('../extension/js/harmoChronoRunner');
+  const audioAi = require('../extension/js/audioAiEngine');
+
+  assert.equal(runner.SAMPLE_RATE, 48000);
+  assert.equal(typeof runner.HarmoChronoProcessor, 'function');
+
+  const st = audioAi.getAudioAiStatus();
+  assert.ok(st && st.paths && st.paths.harmoPro.endsWith('pro_model_int8.onnx'));
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'swiftedit-audioai-'));
+  try {
+    const wavPath = path.join(tmpDir, 'tone_48k.wav');
+    const samples = new Float32Array(4800);
+    for (let i = 0; i < samples.length; i++) {
+      samples[i] = Math.sin((2 * Math.PI * 440 * i) / 48000) * 0.5;
+    }
+    audioAi.writeWavMono48kFromFloat32(wavPath, samples, 48000);
+    const decoded = audioAi.readWavMono48kFloat32(wavPath);
+    assert.equal(decoded.length, samples.length);
+    assert.ok(Math.abs(decoded[100] - samples[100]) < 0.001);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

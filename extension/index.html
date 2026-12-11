@@ -238,6 +238,7 @@
           <button class="subtab-btn" data-subtab="easeflow" type="button">📈 EaseFlow</button>
           <button class="subtab-btn" data-subtab="color" type="button">🎨 Đồng Bộ Màu</button>
           <button class="subtab-btn" data-subtab="audio" type="button">🎵 Beat &amp; Âm Thanh</button>
+          <button class="subtab-btn" data-subtab="audioai" type="button">🎙️ Lọc &amp; Tách Âm AI</button>
           <button class="subtab-btn" data-subtab="subtitles" type="button">💬 Phụ Đề AI</button>
           <button class="subtab-btn" data-subtab="hotkeys" type="button">⌨️ Phím Tắt Nhanh</button>
         </div>
@@ -788,6 +789,95 @@
                 <button class="secondary-btn small" id="clearSubGraphicsBtn" type="button" title="Xóa sạch các phụ đề SwiftSub_ khỏi Timeline, Bin và ổ đĩa">🗑️ Xóa Sạch</button>
               </div>
             </div>
+          </div>
+        </div>
+
+        <!-- SUBTAB: AUDIO AI (HARMOCHRONO + MUSIC / SPEAKER SEPARATION) -->
+        <div class="toolkit-pane" id="subtab-audioai">
+          <div class="tool-card" style="margin-bottom:10px">
+            <div class="jobs-queue-header" style="margin-bottom:4px">
+              <div class="tool-card-title" style="margin:0">📥 Nguồn Âm Thanh (Timeline hoặc Kéo Thả File)</div>
+              <div class="recent-actions">
+                <label class="mini-field sub-track-field" title="Track Audio đích để đặt kết quả lên Timeline"><span>Track A đích</span><input type="number" id="audioAiTargetTrackInput" class="text-input small" value="2" min="1" max="16" /></label>
+              </div>
+            </div>
+            <div class="tool-row" style="align-items:stretch">
+              <select id="audioAiSourceMode" class="text-input small" style="flex:0 0 210px">
+                <option value="timeline">Clip Audio đang chọn trên Timeline</option>
+                <option value="file">File kéo thả / chọn từ máy tính</option>
+              </select>
+              <div id="audioAiDropZone" class="audio-ai-dropzone flex-1" title="Kéo thả file .mp3, .wav, .m4a, .mp4, .mov vào đây để lọc ồn hoặc tách nhạc">
+                <span id="audioAiFileLabel">Kéo thả file âm thanh / video vào đây hoặc bấm Chọn File...</span>
+                <button type="button" class="secondary-btn small" id="audioAiBrowseBtn">📂 Chọn File</button>
+              </div>
+            </div>
+            <div class="tool-row" style="flex-wrap:wrap;gap:12px">
+              <label class="checkbox-row" style="margin:0"><input type="checkbox" id="audioAiInsertTimelineCheck" checked /><span>Tự chèn kết quả lên Timeline Premiere</span></label>
+              <label class="checkbox-row" style="margin:0"><input type="checkbox" id="audioAiMuteOrigCheck" checked /><span>Tự tắt tiếng (Mute) clip gốc trên Timeline</span></label>
+            </div>
+          </div>
+
+          <div class="toolkit-grid">
+            <div class="tool-card">
+              <div class="tool-card-title">🎙️ Lọc Tạp Âm &amp; Chống Ồn AI (HarmoChrono 48kHz)</div>
+              <div class="tool-row">
+                <select id="harmoModelSelect" class="text-input small flex-1">
+                  <option value="pro">Model Pro INT8 (26.5MB — Lọc sạch &amp; ấm nhất)</option>
+                  <option value="base">Model Base INT8 (15.5MB — Siêu nhanh trên CPU)</option>
+                </select>
+                <button type="button" class="secondary-btn small" id="setupHarmoBtn">⬇️ Tải HarmoChrono</button>
+              </div>
+              <div class="hint-text" id="harmoStatusText">Đang kiểm tra HarmoChrono...</div>
+
+              <div class="tool-row" style="align-items:center">
+                <span class="hint-text" style="min-width:68px">Mức độ lọc:</span>
+                <button type="button" class="mini-btn harmo-preset-btn" data-wet="35">Nhẹ (35%)</button>
+                <button type="button" class="mini-btn harmo-preset-btn" data-wet="70">Vừa (70%)</button>
+                <button type="button" class="mini-btn harmo-preset-btn" data-wet="100">Tối đa (100%)</button>
+                <span class="sub-cue-dur" id="harmoWetLabel" style="margin-left:auto">85%</span>
+              </div>
+              <input type="range" id="harmoWetRange" min="0" max="100" value="85" style="width:100%" />
+
+              <div class="tool-row">
+                <select id="harmoOutputModeSelect" class="text-input small flex-1">
+                  <option value="clean_only">Chỉ xuất 1 Track: Giọng nói sạch (Voice Clean)</option>
+                  <option value="voice_and_residual">Tách 2 Track: Voice Sạch + Nền/Tạp Âm còn lại (Residual)</option>
+                </select>
+              </div>
+              <label class="checkbox-row" style="margin:0"><input type="checkbox" id="harmoWarmthCheck" checked /><span>Làm ấm &amp; nén nhẹ giọng nói (Broadcast EQ)</span></label>
+              <button type="button" class="accent-btn small" id="runHarmoBtn">✨ Lọc Tạp Âm &amp; Chống Ồn (HarmoChrono)</button>
+            </div>
+
+            <div class="tool-card">
+              <div class="tool-card-title">🎵 Tách Nhạc Khỏi Voice &amp; 🗣️ Tách Từng Giọng</div>
+              <div class="tool-row">
+                <select id="musicSepModeSelect" class="text-input small flex-1">
+                  <option value="fast">Nhanh: Dùng HarmoChrono Residual (Không cần cài thêm)</option>
+                  <option value="demucs">Chuyên sâu: Demucs AI (Tách Vocal &amp; Nhạc Beat chuẩn)</option>
+                </select>
+                <button type="button" class="secondary-btn small" id="setupMusicSepBtn">⬇️ Cài Demucs</button>
+              </div>
+              <div class="hint-text" id="musicSepStatusText">Chế độ Nhanh sẵn sàng (cài Demucs nếu tách nhạc hát/beat mạnh).</div>
+              <label class="checkbox-row" style="margin:0"><input type="checkbox" id="musicCleanVocalCheck" checked /><span>Lọc sạch tiếng ồn cho track Voice sau khi tách nhạc</span></label>
+              <button type="button" class="primary-btn small" id="runMusicSepBtn">🎵 Tách Nhạc Khỏi Voice (2 Track)</button>
+
+              <hr style="border:none;border-top:1px solid var(--border-subtle);margin:4px 0" />
+              <div class="tool-card-title" style="font-size:12px">🗣️ Tách Từng Giọng Nói Riêng (Module Tùy Chọn)</div>
+              <div class="hint-text">Tách file có 2 người nói chồng lên nhau thành Voice 1 &amp; Voice 2. Chỉ tải &amp; cài khi bạn bấm nút bên dưới.</div>
+              <div class="tool-row">
+                <button type="button" class="secondary-btn small" id="setupSpeakerSepBtn">⬇️ Cài Tách Từng Giọng (1-Click)</button>
+                <button type="button" class="accent-btn small flex-1" id="runSpeakerSepBtn">🗣️ Tách Thành Giọng 1 / Giọng 2</button>
+              </div>
+              <div class="hint-text" id="speakerSepStatusText">Chưa cài Module Tách Từng Giọng.</div>
+            </div>
+          </div>
+
+          <div class="tool-card" id="audioAiResultsCard" style="margin-top:10px;display:none">
+            <div class="jobs-queue-header" style="margin-bottom:2px">
+              <div class="tool-card-title" style="margin:0">✅ File Âm Thanh Đã Xuất</div>
+              <button type="button" class="mini-btn" id="openAudioAiFolderBtn">📂 Mở Thư Mục</button>
+            </div>
+            <div id="audioAiResultsList" class="hint-text"></div>
           </div>
         </div>
 

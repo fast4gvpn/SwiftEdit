@@ -3130,3 +3130,52 @@ function dowstreamSyncSubtitlesFromTimeline(payloadJson) {
   }
 }
 
+function dowstreamInsertAudioAiTracks(payloadJson) {
+  try {
+    var seq = app.project ? app.project.activeSequence : null;
+    if (!seq) return _etStringify({ ok: false, error: 'Ch\u01b0a m\u1edf Sequence.' });
+
+    var payload = _etParseJson(payloadJson);
+    var files = payload.files || [];
+    if (!files.length) return _etStringify({ ok: false, error: 'Kh\u00f4ng c\u00f3 file \u00e2m thanh n\u00e0o \u0111\u1ec3 ch\u00e8n.' });
+
+    var startSec = Number(payload.startSec) || 0;
+    var baseTrackIdx = Math.max(0, (Number(payload.baseTrackNumber) || 2) - 1);
+    var muteOriginal = Boolean(payload.muteOriginalClips);
+
+    if (muteOriginal) {
+      var selAudio = _etGetSelectedClips(seq, 'audio');
+      for (var s = 0; s < selAudio.length; s++) {
+        try { selAudio[s].clip.disabled = true; } catch (_mErr) {}
+      }
+    }
+
+    var bin = _dsFindOrCreateBin('SwiftEdit Audio AI');
+    app.project.importFiles(files, true, bin, false);
+
+    var pathMap = {};
+    for (var b = 0; b < bin.children.numItems; b++) {
+      var ch = bin.children[b];
+      if (ch && ch.getMediaPath) pathMap[ch.getMediaPath()] = ch;
+    }
+
+    var sTime = _etMakeTime(startSec);
+    var insertedTracks = [];
+    for (var i = 0; i < files.length; i++) {
+      var fp = files[i];
+      var pItem = pathMap[fp];
+      if (!pItem) continue;
+      var tIdx = Math.min(seq.audioTracks.numTracks - 1, baseTrackIdx + i);
+      var aTrack = seq.audioTracks[tIdx];
+      if (aTrack && aTrack.overwriteClip) {
+        aTrack.overwriteClip(pItem, String(sTime.ticks));
+        insertedTracks.push('A' + (tIdx + 1));
+      }
+    }
+
+    return _etStringify({ ok: true, inserted: insertedTracks.length, tracks: insertedTracks });
+  } catch (e) {
+    return _etStringify({ ok: false, error: String(e) });
+  }
+}
+

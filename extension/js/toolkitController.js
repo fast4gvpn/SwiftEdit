@@ -12,6 +12,7 @@
   var mediaEngine = null;
   var audioAnalysis = null;
   var speechEngine = null;
+  var audioAiEngine = null;
   var hotkeyDaemonProc = null;
 
   var tkState = {
@@ -27,6 +28,8 @@
     subSyncBusy: false,
     subAutoSyncArmed: false,
     subDemoTransform: null,
+    audioAiFilePath: '',
+    audioAiLastOutDir: '',
     systemFonts: ['Helvetica Neue', 'Arial', 'Times New Roman', 'Georgia'],
     ease: {
       category: 'Apple',
@@ -51,6 +54,7 @@
       mediaEngine = appBridge.nodeRequire(root ? nodePath.join(root, 'js', 'mediaEngine.js') : './js/mediaEngine.js');
       audioAnalysis = appBridge.nodeRequire(root ? nodePath.join(root, 'js', 'audioAnalysis.js') : './js/audioAnalysis.js');
       speechEngine = appBridge.nodeRequire(root ? nodePath.join(root, 'js', 'speechEngine.js') : './js/speechEngine.js');
+      audioAiEngine = appBridge.nodeRequire(root ? nodePath.join(root, 'js', 'audioAiEngine.js') : './js/audioAiEngine.js');
     } catch (_) {}
   }
 
@@ -2954,6 +2958,409 @@
     $('easeUndoBtn').addEventListener('click', undoEaseFlow);
   }
 
+  /* 7. Audio AI (HarmoChrono 48kHz + Music Stem + Optional 1-Click Speaker Separation) */
+  function loadOrtWebRuntime(ortJsPath) {
+    return new Promise(function (resolve, reject) {
+      if (window.ort) return resolve(window.ort);
+      var s = document.createElement('script');
+      s.src = 'file://' + ortJsPath.replace(/\\/g, '/');
+      s.onload = function () {
+        if (window.ort) resolve(window.ort);
+        else reject(new Error('Không khởi tạo được ONNX Runtime Web.'));
+      };
+      s.onerror = function () { reject(new Error('Lỗi nạp file ort.min.js.')); };
+      document.head.appendChild(s);
+    });
+  }
+
+  function updateAudioAiStatusUI() {
+    if (!appBridge || !appBridge.isCEP || !audioAiEngine) return;
+    try {
+      var st = audioAiEngine.getAudioAiStatus();
+      var tier = $('harmoModelSelect') ? $('harmoModelSelect').value : 'pro';
+      var modelOk = tier === 'base' ? st.harmoBaseReady : st.harmoProReady;
+      if ($('harmoStatusText')) {
+        $('harmoStatusText').textContent = (st.ortReady && modelOk)
+          ? '🟢 HarmoChrono (' + tier.toUpperCase() + ') đã sẵn sàng 100% Offline!'
+          : '⚪ Chưa tải HarmoChrono (' + tier.toUpperCase() + ') — bấm "⬇️ Tải HarmoChrono" (1 lần duy nhất).';
+      }
+      if ($('musicSepStatusText')) {
+        $('musicSepStatusText').textContent = st.mdxReady
+          ? '🟢 Demucs Tách Nhạc chuyên sâu đã sẵn sàng!'
+          : 'Chế độ Nhanh sẵn sàng (bấm "⬇️ Cài Demucs" nếu muốn tách nhạc hát/beat mạnh).';
+      }
+      if ($('speakerSepStatusText')) {
+        $('speakerSepStatusText').textContent = st.speakerReady
+          ? '🟢 Module Tách Từng Giọng đã sẵn sàng!'
+          : 'Chưa cài Module Tách Từng Giọng (chỉ tải khi bạn bấm cài).';
+      }
+    } catch (_) {}
+  }
+
+  function showAudioAiResults(files, outDir) {
+    tkState.audioAiLastOutDir = outDir || '';
+    var card = $('audioAiResultsCard');
+    var list = $('audioAiResultsList');
+    if (!card || !list) return;
+    card.style.display = files.length ? 'block' : 'none';
+    list.innerHTML = files.map(function (f) {
+      return '<div>• <code>' + nodePath.basename(f) + '</code></div>';
+    }).join('');
+  }
+
+  async function prepareAudioAiSource(outDir) {
+    var mode = $('audioAiSourceMode') ? $('audioAiSourceMode').value : 'timeline';
+    var bins = mediaEngine.resolveBinaries(appBridge.getExtensionRoot());
+    var fs = appBridge.nodeRequire('fs');
+    fs.mkdirSync(outDir, { recursive: true });
+    var srcWav = nodePath.join(outDir, 'Source_48k.wav');
+
+    if (mode === 'file' || (!appBridge.isCEP && tkState.audioAiFilePath)) {
+      if (!tkState.audioAiFilePath) {
+        throw new Error('Hãy kéo thả hoặc bấm "📂 Chọn File" âm thanh/video trước.');
+      }
+      await audioAiEngine.extractAudioToWav48k({
+        inputPath: tkState.audioAiFilePath,
+        ffmpegPath: bins.ffmpeg,
+        outWavPath: srcWav
+      });
+      var base = nodePath.basename(tkState.audioAiFilePath, nodePath.extname(tkState.audioAiFilePath)).replace(/[^\w\-]+/g, '_');
+      return { wavPath: srcWav, baseName: base || 'Audio', startSec: 0, fromTimeline: false, ffmpegPath: bins.ffmpeg };
+    }
+
+    var info = await appBridge.evalPremiere(
+      'dowstreamGetAudioForSubtitles(' + JSON.stringify(JSON.stringify({ scope: 'selected', trackNumber: 1, inOutOnly: false })) + ')'
+    );
+    if (!info || !info.ok || !info.clips || !info.clips.length) {
+      throw new Error((info && info.error) || 'Hãy chọn 1 hoặc nhiều clip Audio trên Timeline (hoặc đổi nguồn sang File từ máy).');
+    }
+    await speechEngine.buildTimelineAudioMix({
+      clips: info.clips,
+      ffmpegPath: bins.ffmpeg,
+      outWavPath: srcWav,
+      originSec: info.originSec || 0
+    });
+    return { wavPath: srcWav, baseName: 'TimelineAudio', startSec: info.originSec || 0, fromTimeline: true, ffmpegPath: bins.ffmpeg };
+  }
+
+  async function maybeInsertAudioAiToTimeline(files, startSec) {
+    var shouldInsert = $('audioAiInsertTimelineCheck') && $('audioAiInsertTimelineCheck').checked;
+    if (!shouldInsert || !appBridge.isCEP || !files.length) return;
+    var baseTrack = Number($('audioAiTargetTrackInput') && $('audioAiTargetTrackInput').value) || 2;
+    var muteOrig = $('audioAiMuteOrigCheck') ? $('audioAiMuteOrigCheck').checked : false;
+    var res = await appBridge.evalPremiere(
+      'dowstreamInsertAudioAiTracks(' + JSON.stringify(JSON.stringify({
+        files: files,
+        startSec: startSec,
+        baseTrackNumber: baseTrack,
+        muteOriginalClips: muteOrig
+      })) + ')'
+    );
+    if (res && res.ok) {
+      appBridge.showToast('✅ Đã chèn ' + res.inserted + ' track lên ' + (res.tracks || []).join(', ') + '!', 'success');
+    }
+  }
+
+  function initAudioAiTab() {
+    if (!$('subtab-audioai')) return;
+
+    if ($('harmoWetRange')) {
+      $('harmoWetRange').addEventListener('input', function () {
+        if ($('harmoWetLabel')) $('harmoWetLabel').textContent = $('harmoWetRange').value + '%';
+      });
+    }
+    document.querySelectorAll('.harmo-preset-btn').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        var wet = btn.getAttribute('data-wet') || '85';
+        if ($('harmoWetRange')) $('harmoWetRange').value = wet;
+        if ($('harmoWetLabel')) $('harmoWetLabel').textContent = wet + '%';
+      });
+    });
+    if ($('harmoModelSelect')) {
+      $('harmoModelSelect').addEventListener('change', updateAudioAiStatusUI);
+    }
+
+    // Drag & Drop or Browse external file
+    var dropZone = $('audioAiDropZone');
+    if (dropZone) {
+      dropZone.addEventListener('dragover', function (e) {
+        e.preventDefault();
+        dropZone.classList.add('drag-active');
+      });
+      dropZone.addEventListener('dragleave', function () {
+        dropZone.classList.remove('drag-active');
+      });
+      dropZone.addEventListener('drop', function (e) {
+        e.preventDefault();
+        dropZone.classList.remove('drag-active');
+        var files = e.dataTransfer && e.dataTransfer.files;
+        if (files && files.length && files[0].path) {
+          tkState.audioAiFilePath = files[0].path;
+          if ($('audioAiSourceMode')) $('audioAiSourceMode').value = 'file';
+          if ($('audioAiFileLabel')) $('audioAiFileLabel').textContent = nodePath.basename(files[0].path);
+          appBridge.showToast('📥 Đã nạp file: ' + nodePath.basename(files[0].path), 'info');
+        }
+      });
+    }
+    if ($('audioAiBrowseBtn')) {
+      $('audioAiBrowseBtn').addEventListener('click', function () {
+        if (appBridge.hasNode && appBridge.pickFileOrFolder) {
+          appBridge.pickFileOrFolder({ mode: 'file', prompt: 'Chọn file âm thanh hoặc video cần lọc ồn / tách nhạc' }, function (picked) {
+            if (picked) {
+              tkState.audioAiFilePath = picked;
+              if ($('audioAiSourceMode')) $('audioAiSourceMode').value = 'file';
+              if ($('audioAiFileLabel')) $('audioAiFileLabel').textContent = nodePath.basename(picked);
+            }
+          });
+        }
+      });
+    }
+
+    if ($('openAudioAiFolderBtn')) {
+      $('openAudioAiFolderBtn').addEventListener('click', function () {
+        if (tkState.audioAiLastOutDir && appBridge.openPath) {
+          appBridge.openPath(tkState.audioAiLastOutDir);
+        }
+      });
+    }
+
+    if ($('setupHarmoBtn')) {
+      $('setupHarmoBtn').addEventListener('click', async function () {
+        if (!appBridge.isCEP || !audioAiEngine) {
+          appBridge.showToast('Cài đặt chạy khi mở trong Premiere Pro.', 'info');
+          return;
+        }
+        var btn = $('setupHarmoBtn');
+        var tier = $('harmoModelSelect') ? $('harmoModelSelect').value : 'pro';
+        btn.disabled = true;
+        try {
+          await audioAiEngine.setupHarmoChrono({
+            modelTier: tier,
+            onProgress: function (msg) { if ($('harmoStatusText')) $('harmoStatusText').textContent = msg; }
+          });
+          updateAudioAiStatusUI();
+          appBridge.showToast('🟢 Đã cài xong HarmoChrono (' + tier.toUpperCase() + ')!', 'success');
+        } catch (err) {
+          appBridge.showToast(err.message || 'Tải HarmoChrono thất bại.', 'error');
+        } finally {
+          btn.disabled = false;
+        }
+      });
+    }
+
+    if ($('runHarmoBtn')) {
+      $('runHarmoBtn').addEventListener('click', async function () {
+        if (!appBridge.isCEP || !audioAiEngine) {
+          appBridge.showToast('[Giả lập] Đã lọc tạp âm HarmoChrono!', 'success');
+          return;
+        }
+        var btn = $('runHarmoBtn');
+        btn.disabled = true;
+        var oldTxt = btn.textContent;
+        btn.textContent = '⏳ Đang lọc âm thanh HarmoChrono...';
+        try {
+          var os = appBridge.nodeRequire('os');
+          var stamp = Date.now();
+          var outDir = nodePath.join(os.homedir(), process.platform === 'win32' ? 'Videos' : 'Movies', 'SwiftEdit', 'AudioAI', 'Harmo_' + stamp);
+          var src = await prepareAudioAiSource(outDir);
+          var tier = $('harmoModelSelect') ? $('harmoModelSelect').value : 'pro';
+          var wet = (Number($('harmoWetRange') && $('harmoWetRange').value) || 85) / 100;
+          var warmth = $('harmoWarmthCheck') ? $('harmoWarmthCheck').checked : false;
+          var twoTrack = $('harmoOutputModeSelect') && $('harmoOutputModeSelect').value === 'voice_and_residual';
+
+          var st = audioAiEngine.getAudioAiStatus();
+          if (!st.ortReady || !(tier === 'base' ? st.harmoBaseReady : st.harmoProReady)) {
+            btn.textContent = '⬇️ Đang tải HarmoChrono lần đầu...';
+            await audioAiEngine.setupHarmoChrono({
+              modelTier: tier,
+              onProgress: function (m) { if ($('harmoStatusText')) $('harmoStatusText').textContent = m; }
+            });
+            st = audioAiEngine.getAudioAiStatus();
+          }
+
+          var ort = await loadOrtWebRuntime(st.paths.ortJs);
+          var cleanWav = nodePath.join(outDir, src.baseName + '_VoiceClean.wav');
+          var resWav = twoTrack ? nodePath.join(outDir, src.baseName + '_NoiseResidual.wav') : null;
+
+          await audioAiEngine.runHarmoChronoOnFile({
+            inputWav: src.wavPath,
+            outCleanWav: cleanWav,
+            outResidualWav: resWav,
+            modelTier: tier,
+            wetRatio: wet,
+            warmth: warmth,
+            ffmpegPath: src.ffmpegPath,
+            ortGlobal: ort,
+            onProgress: function (pct) { btn.textContent = '⏳ Đang lọc HarmoChrono: ' + pct + '%'; }
+          });
+
+          var outs = [cleanWav];
+          if (resWav) outs.push(resWav);
+          showAudioAiResults(outs, outDir);
+          await maybeInsertAudioAiToTimeline(outs, src.startSec);
+          updateAudioAiStatusUI();
+          appBridge.showToast('✨ Lọc tạp âm HarmoChrono hoàn tất!', 'success');
+        } catch (err) {
+          appBridge.showToast(err.message || 'Lọc âm thanh thất bại.', 'error');
+        } finally {
+          btn.disabled = false;
+          btn.textContent = oldTxt;
+        }
+      });
+    }
+
+    if ($('setupMusicSepBtn')) {
+      $('setupMusicSepBtn').addEventListener('click', async function () {
+        if (!appBridge.isCEP || !audioAiEngine) return;
+        var btn = $('setupMusicSepBtn');
+        btn.disabled = true;
+        try {
+          await audioAiEngine.setupMusicSeparation({
+            onProgress: function (m) { if ($('musicSepStatusText')) $('musicSepStatusText').textContent = m; }
+          });
+          updateAudioAiStatusUI();
+          appBridge.showToast('🟢 Đã cài xong Demucs Tách Nhạc!', 'success');
+        } catch (err) {
+          appBridge.showToast(err.message || 'Cài Demucs thất bại.', 'error');
+        } finally {
+          btn.disabled = false;
+        }
+      });
+    }
+
+    if ($('runMusicSepBtn')) {
+      $('runMusicSepBtn').addEventListener('click', async function () {
+        if (!appBridge.isCEP || !audioAiEngine) {
+          appBridge.showToast('[Giả lập] Đã tách 2 track Nhạc & Voice!', 'success');
+          return;
+        }
+        var btn = $('runMusicSepBtn');
+        btn.disabled = true;
+        var oldTxt = btn.textContent;
+        btn.textContent = '⏳ Đang tách Nhạc & Voice...';
+        try {
+          var os = appBridge.nodeRequire('os');
+          var outDir = nodePath.join(os.homedir(), process.platform === 'win32' ? 'Videos' : 'Movies', 'SwiftEdit', 'AudioAI', 'MusicSep_' + Date.now());
+          var src = await prepareAudioAiSource(outDir);
+          var mode = $('musicSepModeSelect') ? $('musicSepModeSelect').value : 'fast';
+          var cleanVocal = $('musicCleanVocalCheck') ? $('musicCleanVocalCheck').checked : true;
+          var outs = [];
+
+          if (mode === 'demucs') {
+            var sep = await audioAiEngine.runMusicSeparation({
+              inputWav: src.wavPath,
+              outDir: outDir,
+              ffmpegPath: src.ffmpegPath,
+              onProgress: function (m) { if ($('musicSepStatusText')) $('musicSepStatusText').textContent = m; }
+            });
+            if (cleanVocal && sep.vocalsWav) {
+              var st = audioAiEngine.getAudioAiStatus();
+              if (!st.ortReady || !st.harmoProReady) {
+                await audioAiEngine.setupHarmoChrono({ modelTier: 'pro' });
+                st = audioAiEngine.getAudioAiStatus();
+              }
+              var ort = await loadOrtWebRuntime(st.paths.ortJs);
+              var vClean = nodePath.join(outDir, src.baseName + '_Vocals_Clean.wav');
+              await audioAiEngine.runHarmoChronoOnFile({
+                inputWav: sep.vocalsWav,
+                outCleanWav: vClean,
+                modelTier: 'pro',
+                wetRatio: 0.85,
+                ffmpegPath: src.ffmpegPath,
+                ortGlobal: ort
+              });
+              outs.push(vClean);
+            } else if (sep.vocalsWav) {
+              outs.push(sep.vocalsWav);
+            }
+            if (sep.musicWav) outs.push(sep.musicWav);
+          } else {
+            var st2 = audioAiEngine.getAudioAiStatus();
+            if (!st2.ortReady || !st2.harmoProReady) {
+              await audioAiEngine.setupHarmoChrono({ modelTier: 'pro' });
+              st2 = audioAiEngine.getAudioAiStatus();
+            }
+            var ort2 = await loadOrtWebRuntime(st2.paths.ortJs);
+            var vOut = nodePath.join(outDir, src.baseName + '_Voice.wav');
+            var mOut = nodePath.join(outDir, src.baseName + '_Music_BG.wav');
+            await audioAiEngine.runHarmoChronoOnFile({
+              inputWav: src.wavPath,
+              outCleanWav: vOut,
+              outResidualWav: mOut,
+              modelTier: 'pro',
+              wetRatio: 1.0,
+              ffmpegPath: src.ffmpegPath,
+              ortGlobal: ort2
+            });
+            outs = [vOut, mOut];
+          }
+
+          showAudioAiResults(outs, outDir);
+          await maybeInsertAudioAiToTimeline(outs, src.startSec);
+          appBridge.showToast('🎵 Đã tách xong Voice & Nhạc nền!', 'success');
+        } catch (err) {
+          appBridge.showToast(err.message || 'Tách nhạc thất bại.', 'error');
+        } finally {
+          btn.disabled = false;
+          btn.textContent = oldTxt;
+        }
+      });
+    }
+
+    if ($('setupSpeakerSepBtn')) {
+      $('setupSpeakerSepBtn').addEventListener('click', async function () {
+        if (!appBridge.isCEP || !audioAiEngine) return;
+        var btn = $('setupSpeakerSepBtn');
+        btn.disabled = true;
+        try {
+          await audioAiEngine.setupSpeakerSeparation({
+            onProgress: function (m) { if ($('speakerSepStatusText')) $('speakerSepStatusText').textContent = m; }
+          });
+          updateAudioAiStatusUI();
+          appBridge.showToast('🟢 Đã cài xong Module Tách Từng Giọng!', 'success');
+        } catch (err) {
+          appBridge.showToast(err.message || 'Cài Module Tách Từng Giọng thất bại.', 'error');
+        } finally {
+          btn.disabled = false;
+        }
+      });
+    }
+
+    if ($('runSpeakerSepBtn')) {
+      $('runSpeakerSepBtn').addEventListener('click', async function () {
+        if (!appBridge.isCEP || !audioAiEngine) {
+          appBridge.showToast('[Giả lập] Đã tách thành Voice 1 & Voice 2!', 'success');
+          return;
+        }
+        var btn = $('runSpeakerSepBtn');
+        btn.disabled = true;
+        var oldTxt = btn.textContent;
+        btn.textContent = '⏳ Đang tách từng giọng...';
+        try {
+          var os = appBridge.nodeRequire('os');
+          var outDir = nodePath.join(os.homedir(), process.platform === 'win32' ? 'Videos' : 'Movies', 'SwiftEdit', 'AudioAI', 'Speakers_' + Date.now());
+          var src = await prepareAudioAiSource(outDir);
+          var outs = await audioAiEngine.runSpeakerSeparation({
+            inputWav: src.wavPath,
+            outDir: outDir,
+            ffmpegPath: src.ffmpegPath,
+            onProgress: function (m) { if ($('speakerSepStatusText')) $('speakerSepStatusText').textContent = m; }
+          });
+          showAudioAiResults(outs, outDir);
+          await maybeInsertAudioAiToTimeline(outs, src.startSec);
+          appBridge.showToast('🗣️ Đã tách xong ' + outs.length + ' giọng nói riêng!', 'success');
+        } catch (err) {
+          appBridge.showToast(err.message || 'Tách giọng thất bại.', 'error');
+        } finally {
+          btn.disabled = false;
+          btn.textContent = oldTxt;
+        }
+      });
+    }
+
+    updateAudioAiStatusUI();
+  }
+
   document.addEventListener('DOMContentLoaded', function () {
     appBridge = window.DowStreamApp;
     if (!appBridge) return;
@@ -2967,6 +3374,7 @@
     refreshHotkeysList();
     bindToolkitEvents();
     initEaseFlowUI();
+    initAudioAiTab();
     startNativeHotkeyDaemon();
   });
 })();
