@@ -380,6 +380,7 @@
     if (isCEP && csInterface.registerKeyEventsInterest) {
       try {
         csInterface.registerKeyEventsInterest(JSON.stringify([
+          // Windows / DOM keyCodes
           { keyCode: 8 },
           { keyCode: 8, metaKey: true },
           { keyCode: 8, altKey: true },
@@ -400,6 +401,28 @@
           { keyCode: 39, metaKey: true },
           { keyCode: 40 },
           { keyCode: 40, shiftKey: true },
+          // macOS Carbon virtual keyCodes (Premiere Pro CEP on macOS)
+          { keyCode: 51 },
+          { keyCode: 51, altKey: true },
+          { keyCode: 51, metaKey: true },
+          { keyCode: 117 },
+          { keyCode: 115 },
+          { keyCode: 115, shiftKey: true },
+          { keyCode: 119 },
+          { keyCode: 119, shiftKey: true },
+          { keyCode: 123 },
+          { keyCode: 123, shiftKey: true },
+          { keyCode: 123, altKey: true },
+          { keyCode: 123, metaKey: true },
+          { keyCode: 124 },
+          { keyCode: 124, shiftKey: true },
+          { keyCode: 124, altKey: true },
+          { keyCode: 124, metaKey: true },
+          { keyCode: 125 },
+          { keyCode: 125, shiftKey: true },
+          { keyCode: 126 },
+          { keyCode: 126, shiftKey: true },
+          // Clipboard & Edit shortcuts
           { keyCode: 65, metaKey: true },
           { keyCode: 67, metaKey: true },
           { keyCode: 86, metaKey: true },
@@ -409,43 +432,48 @@
       } catch (_) {}
     }
 
-    document.querySelectorAll('input[type="text"], textarea').forEach(function (el) {
-      var nativePasteFired = false;
-      el.addEventListener('paste', function () {
-        nativePasteFired = true;
-        if (el.id === 'urlOrSearchInput') {
-          setTimeout(function () {
-            var v = el.value.trim();
-            if (/^https?:\/\//i.test(v)) handleInspect(v);
-          }, 20);
-        }
-      });
+    var nativePasteFired = false;
+    document.addEventListener('paste', function (event) {
+      var el = event.target;
+      if (!el || (el.tagName !== 'INPUT' && el.tagName !== 'TEXTAREA')) return;
+      nativePasteFired = true;
+      if (el.id === 'urlOrSearchInput') {
+        setTimeout(function () {
+          var v = el.value.trim();
+          if (/^https?:\/\//i.test(v)) handleInspect(v);
+        }, 20);
+      }
+    }, true);
 
-      el.addEventListener('keydown', function (event) {
-        if (!event.metaKey) return;
-        var code = event.keyCode;
-        if (code === 65 || code === 67 || code === 86 || code === 88 || code === 90) {
-          event.stopPropagation();
-        }
-        if (code === 86) {
-          nativePasteFired = false;
-          var prevVal = el.value;
-          setTimeout(async function () {
-            if (nativePasteFired || el.value !== prevVal) return;
-            var clip = await readClipboardText();
-            if (!clip) return;
-            var start = el.selectionStart || 0;
-            var end = el.selectionEnd || 0;
-            el.value = el.value.slice(0, start) + clip + el.value.slice(end);
-            el.setSelectionRange(start + clip.length, start + clip.length);
-            el.dispatchEvent(new Event('input', { bubbles: true }));
-            if (el.id === 'urlOrSearchInput' && /^https?:\/\//i.test(clip)) {
-              handleInspect(clip);
-            }
-          }, 30);
-        }
-      }, true);
-    });
+    document.addEventListener('keydown', function (event) {
+      var el = event.target;
+      if (!el || (el.tagName !== 'INPUT' && el.tagName !== 'TEXTAREA')) return;
+      var code = event.keyCode;
+      if (code === 37 || code === 38 || code === 39 || code === 40 || code === 35 || code === 36 || code === 8 || code === 46) {
+        event.stopPropagation();
+      }
+      if (!event.metaKey && !event.ctrlKey) return;
+      if (code === 65 || code === 67 || code === 86 || code === 88 || code === 90) {
+        event.stopPropagation();
+      }
+      if (code === 86 && event.metaKey) {
+        nativePasteFired = false;
+        var prevVal = el.value;
+        setTimeout(async function () {
+          if (nativePasteFired || el.value !== prevVal) return;
+          var clip = await readClipboardText();
+          if (!clip) return;
+          var start = el.selectionStart || 0;
+          var end = el.selectionEnd || 0;
+          el.value = el.value.slice(0, start) + clip + el.value.slice(end);
+          el.setSelectionRange(start + clip.length, start + clip.length);
+          el.dispatchEvent(new Event('input', { bubbles: true }));
+          if (el.id === 'urlOrSearchInput' && /^https?:\/\//i.test(clip)) {
+            handleInspect(clip);
+          }
+        }, 30);
+      }
+    }, true);
   }
 
   function pickFileOrFolder(opts, callback) {

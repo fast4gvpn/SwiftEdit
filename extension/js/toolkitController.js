@@ -1213,13 +1213,19 @@
       $('subFontNextBtn').addEventListener('click', function () { stepFontSelection(1); });
     }
 
-    ['subFontSelect', 'subAlignSelect', 'subFontSizeInput', 'subPosYInput', 'subOpacityInput', 'subTextColorInput', 'subAccentColorInput', 'subStrokeWidthInput', 'subLetterSpacingInput', 'subLineHeightInput', 'subBoldCheck', 'subItalicCheck', 'subUpperCheck', 'subShadowCheck', 'subBgBoxCheck', 'subFadeInCheck', 'subFadeOutCheck', 'subPreviewSampleInput', 'subVideoTrackInput', 'subOutputFormatSelect'].forEach(function (id) {
+    ['subFontSelect', 'subAlignSelect', 'subFontSizeInput', 'subPosYInput', 'subOpacityInput', 'subTextColorInput', 'subAccentColorInput', 'subStrokeWidthInput', 'subLetterSpacingInput', 'subLineHeightInput', 'subBoldCheck', 'subItalicCheck', 'subUpperCheck', 'subShadowCheck', 'subShadowBlurInput', 'subShadowOffsetInput', 'subShadowOpacityInput', 'subShadowColorInput', 'subBgBoxCheck', 'subFadeInCheck', 'subFadeOutCheck', 'subPreviewSampleInput', 'subVideoTrackInput', 'subOutputFormatSelect'].forEach(function (id) {
       if ($(id)) {
         $(id).addEventListener('input', function () {
+          if (id === 'subShadowCheck' && $('subShadowSettingsRow')) {
+            $('subShadowSettingsRow').classList.toggle('hidden', !$('subShadowCheck').checked);
+          }
           renderSubtitleLivePreview();
           saveSubtitleSettings();
         });
         $(id).addEventListener('change', function () {
+          if (id === 'subShadowCheck' && $('subShadowSettingsRow')) {
+            $('subShadowSettingsRow').classList.toggle('hidden', !$('subShadowCheck').checked);
+          }
           renderSubtitleLivePreview();
           saveSubtitleSettings();
         });
@@ -1290,11 +1296,14 @@
     function syncColorButtonUI(targetId, hex) {
       var up = String(hex || '#FFFFFF').toUpperCase();
       if ($(targetId)) $(targetId).value = up;
-      var isText = targetId === 'subTextColorInput';
-      var dot = $(isText ? 'subTextColorDot' : 'subAccentColorDot');
-      var lbl = $(isText ? 'subTextColorHex' : 'subAccentColorHex');
-      if (dot) dot.style.background = up;
-      if (lbl) lbl.textContent = up;
+      var dotId = targetId === 'subTextColorInput'
+        ? 'subTextColorDot'
+        : (targetId === 'subShadowColorInput' ? 'subShadowColorDot' : 'subAccentColorDot');
+      var lblId = targetId === 'subTextColorInput'
+        ? 'subTextColorHex'
+        : (targetId === 'subShadowColorInput' ? '' : 'subAccentColorHex');
+      if ($(dotId)) $(dotId).style.background = up;
+      if (lblId && $(lblId)) $(lblId).textContent = up;
     }
     function drawColorPickerCanvases() {
       var svCv = $('subCpSvCanvas');
@@ -1368,6 +1377,9 @@
     }
     if ($('subAccentColorBtn')) {
       $('subAccentColorBtn').addEventListener('click', function () { openColorPopover('subAccentColorInput', 'Bảng màu viền / nền'); });
+    }
+    if ($('subShadowColorBtn')) {
+      $('subShadowColorBtn').addEventListener('click', function () { openColorPopover('subShadowColorInput', 'Bảng màu bóng đổ'); });
     }
     if ($('subCpCloseBtn')) {
       $('subCpCloseBtn').addEventListener('click', function () {
@@ -1443,6 +1455,39 @@
         }
       });
     });
+    if ($('subAddCueBtn')) {
+      $('subAddCueBtn').addEventListener('click', function () {
+        var lastEnd = tkState.subtitles.length ? tkState.subtitles[tkState.subtitles.length - 1].end : 0;
+        var st = Number((lastEnd + 0.2).toFixed(2));
+        tkState.subtitles.push({ id: Date.now(), start: st, end: Number((st + 2.0).toFixed(2)), text: 'Câu phụ đề mới...' });
+        renderSubtitleCues();
+        renderSubtitleLivePreview();
+      });
+    }
+    if ($('subPosAllMinusBtn')) {
+      $('subPosAllMinusBtn').addEventListener('click', function () {
+        if (!tkState.subtitles.length) return;
+        tkState.subtitles.forEach(function (c) {
+          var dur = Math.max(0.2, c.end - c.start);
+          c.start = Math.max(0, Number((c.start - 0.3).toFixed(2)));
+          c.end = Number((c.start + dur).toFixed(2));
+        });
+        renderSubtitleCues();
+        appBridge.showToast('◀ Đã dịch toàn bộ vị trí Timeline lùi 0.3s.', 'info');
+      });
+    }
+    if ($('subPosAllPlusBtn')) {
+      $('subPosAllPlusBtn').addEventListener('click', function () {
+        if (!tkState.subtitles.length) return;
+        tkState.subtitles.forEach(function (c) {
+          var dur = Math.max(0.2, c.end - c.start);
+          c.start = Number((c.start + 0.3).toFixed(2));
+          c.end = Number((c.start + dur).toFixed(2));
+        });
+        renderSubtitleCues();
+        appBridge.showToast('▶ Đã dịch toàn bộ vị trí Timeline tiến 0.3s.', 'info');
+      });
+    }
     if ($('subShiftAllMinusBtn')) {
       $('subShiftAllMinusBtn').addEventListener('click', function () {
         if (!tkState.subtitles.length) return;
@@ -1486,9 +1531,77 @@
         }
       });
     }
+    var SUB_CUSTOM_PRESETS_KEY = 'swiftedit_sub_custom_presets_v1';
+    function loadCustomSubPresets() {
+      try { return JSON.parse(localStorage.getItem(SUB_CUSTOM_PRESETS_KEY) || '{}'); } catch (_) { return {}; }
+    }
+    function saveCustomSubPresets(map) {
+      try { localStorage.setItem(SUB_CUSTOM_PRESETS_KEY, JSON.stringify(map || {})); } catch (_) {}
+    }
+    function renderSubStyleOptions(selectedVal) {
+      var sel = $('subStyleSelect');
+      if (!sel) return;
+      var cur = selectedVal || sel.value || 'cinematic_soft';
+      sel.innerHTML =
+        '<option value="cinematic_soft">Mẫu: Chữ Trắng Bóng Mờ (Cinematic)</option>' +
+        '<option value="outline">Mẫu: Trắng Viền Mỏng (Chuẩn)</option>' +
+        '<option value="yellow_shadow">Mẫu: Chữ Vàng Bóng Đổ (Nổi Bật)</option>' +
+        '<option value="pill_dark">Mẫu: Nền Đen Bo Góc (Chữ Vàng)</option>' +
+        '<option value="pill_light">Mẫu: Nền Trắng Chữ Đen (Tối Giản)</option>';
+      var custom = loadCustomSubPresets();
+      var names = Object.keys(custom);
+      if (names.length) {
+        var grp = document.createElement('optgroup');
+        grp.label = 'Preset đã lưu';
+        names.forEach(function (nm) {
+          var opt = document.createElement('option');
+          opt.value = 'custom:' + nm;
+          opt.textContent = '⭐ ' + nm;
+          grp.appendChild(opt);
+        });
+        sel.appendChild(grp);
+      }
+      if ([].some.call(sel.options, function (o) { return o.value === cur; })) sel.value = cur;
+      if ($('subDeletePresetBtn')) $('subDeletePresetBtn').classList.toggle('hidden', sel.value.indexOf('custom:') !== 0);
+    }
+    renderSubStyleOptions();
+
     if ($('subStyleSelect')) {
       $('subStyleSelect').addEventListener('change', function () {
-        applySubtitleStylePresetDefaults($('subStyleSelect').value);
+        var v = $('subStyleSelect').value;
+        if ($('subDeletePresetBtn')) $('subDeletePresetBtn').classList.toggle('hidden', v.indexOf('custom:') !== 0);
+        applySubtitleStylePresetDefaults(v);
+      });
+    }
+    if ($('subSavePresetBtn')) {
+      $('subSavePresetBtn').addEventListener('click', function () {
+        var name = window.prompt('Nhập tên Preset muốn lưu:', 'Preset của tôi');
+        if (!name || !name.trim()) return;
+        name = name.trim();
+        var custom = loadCustomSubPresets();
+        var opts = getSubtitleStyleOptions();
+        opts.fadeIn = $('subFadeInCheck') ? $('subFadeInCheck').checked : true;
+        opts.fadeOut = $('subFadeOutCheck') ? $('subFadeOutCheck').checked : true;
+        opts.videoTrack = Number($('subVideoTrackInput') && $('subVideoTrackInput').value) || 4;
+        opts.outputFormat = $('subOutputFormatSelect') ? $('subOutputFormatSelect').value : 'png';
+        custom[name] = opts;
+        saveCustomSubPresets(custom);
+        renderSubStyleOptions('custom:' + name);
+        saveSubtitleSettings();
+        appBridge.showToast('💾 Đã lưu Preset "' + name + '"!', 'success');
+      });
+    }
+    if ($('subDeletePresetBtn')) {
+      $('subDeletePresetBtn').addEventListener('click', function () {
+        var v = $('subStyleSelect') ? $('subStyleSelect').value : '';
+        if (v.indexOf('custom:') !== 0) return;
+        var name = v.slice(7);
+        var custom = loadCustomSubPresets();
+        delete custom[name];
+        saveCustomSubPresets(custom);
+        renderSubStyleOptions('cinematic_soft');
+        applySubtitleStylePresetDefaults('cinematic_soft');
+        appBridge.showToast('🗑️ Đã xóa Preset "' + name + '".', 'info');
       });
     }
     if ($('captureSubDemoBtn')) {
@@ -1692,6 +1805,16 @@
       if (typeof saved.italic === 'boolean' && $('subItalicCheck')) $('subItalicCheck').checked = saved.italic;
       if (typeof saved.uppercase === 'boolean' && $('subUpperCheck')) $('subUpperCheck').checked = saved.uppercase;
       if (typeof saved.shadow === 'boolean' && $('subShadowCheck')) $('subShadowCheck').checked = saved.shadow;
+      if (saved.shadowBlur !== undefined && $('subShadowBlurInput')) $('subShadowBlurInput').value = saved.shadowBlur;
+      if (saved.shadowOffsetY !== undefined && $('subShadowOffsetInput')) $('subShadowOffsetInput').value = saved.shadowOffsetY;
+      if (saved.shadowOpacity !== undefined && $('subShadowOpacityInput')) $('subShadowOpacityInput').value = saved.shadowOpacity;
+      if (saved.shadowColor && $('subShadowColorInput')) {
+        $('subShadowColorInput').value = saved.shadowColor;
+        if ($('subShadowColorDot')) $('subShadowColorDot').style.background = saved.shadowColor;
+      }
+      if ($('subShadowSettingsRow') && $('subShadowCheck')) {
+        $('subShadowSettingsRow').classList.toggle('hidden', !$('subShadowCheck').checked);
+      }
       if (typeof saved.bgBox === 'boolean' && $('subBgBoxCheck')) $('subBgBoxCheck').checked = saved.bgBox;
       if (typeof saved.fadeIn === 'boolean' && $('subFadeInCheck')) $('subFadeInCheck').checked = saved.fadeIn;
       if (typeof saved.fadeOut === 'boolean' && $('subFadeOutCheck')) $('subFadeOutCheck').checked = saved.fadeOut;
@@ -1724,6 +1847,10 @@
         italic: $('subItalicCheck') ? $('subItalicCheck').checked : false,
         uppercase: $('subUpperCheck') ? $('subUpperCheck').checked : false,
         shadow: $('subShadowCheck') ? $('subShadowCheck').checked : true,
+        shadowBlur: Number($('subShadowBlurInput') && $('subShadowBlurInput').value) || 0,
+        shadowOffsetY: Number($('subShadowOffsetInput') && $('subShadowOffsetInput').value) || 0,
+        shadowOpacity: Number($('subShadowOpacityInput') && $('subShadowOpacityInput').value) || 85,
+        shadowColor: ($('subShadowColorInput') && $('subShadowColorInput').value) || '#000000',
         bgBox: $('subBgBoxCheck') ? $('subBgBoxCheck').checked : false,
         fadeIn: $('subFadeInCheck') ? $('subFadeInCheck').checked : true,
         fadeOut: $('subFadeOutCheck') ? $('subFadeOutCheck').checked : true,
@@ -1771,12 +1898,49 @@
     if (!box) return;
     box.innerHTML = '';
     if (!tkState.subtitles.length) {
-      box.innerHTML = '<div class="hint-text">Chưa có câu phụ đề nào. Chọn đoạn Audio thoại rồi bấm "Chuyển Giọng Nói Thành Text".</div>';
+      box.innerHTML = '<div class="hint-text">Chưa có câu phụ đề nào. Chọn đoạn Audio thoại rồi bấm "Chuyển Giọng Nói Thành Text" hoặc bấm "+ Thêm".</div>';
       return;
     }
+    var dragFromIdx = -1;
     tkState.subtitles.forEach(function (cue, idx) {
       var row = document.createElement('div');
       row.className = 'sub-cue-row';
+      row.draggable = true;
+
+      row.addEventListener('dragstart', function (e) {
+        dragFromIdx = idx;
+        row.classList.add('dragging');
+        if (e.dataTransfer) e.dataTransfer.effectAllowed = 'move';
+      });
+      row.addEventListener('dragend', function () {
+        row.classList.remove('dragging');
+        box.querySelectorAll('.drag-over').forEach(function (el) { el.classList.remove('drag-over'); });
+      });
+      row.addEventListener('dragover', function (e) {
+        e.preventDefault();
+        if (dragFromIdx >= 0 && dragFromIdx !== idx) row.classList.add('drag-over');
+      });
+      row.addEventListener('dragleave', function () {
+        row.classList.remove('drag-over');
+      });
+      row.addEventListener('drop', function (e) {
+        e.preventDefault();
+        row.classList.remove('drag-over');
+        if (dragFromIdx < 0 || dragFromIdx === idx) return;
+        // Swap/move text across chronological time slots so Timeline order stays clean
+        var texts = tkState.subtitles.map(function (c) { return c.text; });
+        var movedText = texts.splice(dragFromIdx, 1)[0];
+        texts.splice(idx, 0, movedText);
+        tkState.subtitles.forEach(function (c, i) { c.text = texts[i]; });
+        dragFromIdx = -1;
+        renderSubtitleCues();
+        renderSubtitleLivePreview();
+      });
+
+      var handle = document.createElement('span');
+      handle.className = 'sub-drag-handle';
+      handle.title = 'Kéo lên/xuống để đổi thứ tự chữ vào khung giờ mới';
+      handle.textContent = '⋮⋮';
 
       var timeSpan = document.createElement('span');
       timeSpan.className = 'sub-cue-time';
@@ -1786,11 +1950,47 @@
       durSpan.className = 'sub-cue-dur';
       durSpan.textContent = '(' + Math.max(0.2, cue.end - cue.start).toFixed(1) + 's)';
 
+      // Timeline position shift (±0.3s)
+      var posGroup = document.createElement('span');
+      posGroup.className = 'sub-cue-group';
+      posGroup.title = 'Dịch vị trí xuất hiện trên Timeline (±0.3s)';
+
+      var posMinusBtn = document.createElement('button');
+      posMinusBtn.type = 'button';
+      posMinusBtn.className = 'mini-btn';
+      posMinusBtn.title = 'Dịch vị trí Timeline lùi 0.3s';
+      posMinusBtn.textContent = '◀';
+      posMinusBtn.addEventListener('click', function () {
+        var dur = Math.max(0.2, cue.end - cue.start);
+        cue.start = Math.max(0, Number((cue.start - 0.3).toFixed(2)));
+        cue.end = Number((cue.start + dur).toFixed(2));
+        renderSubtitleCues();
+      });
+
+      var posPlusBtn = document.createElement('button');
+      posPlusBtn.type = 'button';
+      posPlusBtn.className = 'mini-btn';
+      posPlusBtn.title = 'Dịch vị trí Timeline tiến 0.3s';
+      posPlusBtn.textContent = '▶';
+      posPlusBtn.addEventListener('click', function () {
+        var dur = Math.max(0.2, cue.end - cue.start);
+        cue.start = Number((cue.start + 0.3).toFixed(2));
+        cue.end = Number((cue.start + dur).toFixed(2));
+        renderSubtitleCues();
+      });
+      posGroup.appendChild(posMinusBtn);
+      posGroup.appendChild(posPlusBtn);
+
+      // Display duration (±0.3s)
+      var durGroup = document.createElement('span');
+      durGroup.className = 'sub-cue-group';
+      durGroup.title = 'Tăng/giảm độ dài hiển thị (±0.3s)';
+
       var minusBtn = document.createElement('button');
       minusBtn.type = 'button';
       minusBtn.className = 'mini-btn';
-      minusBtn.title = 'Giảm thời lượng câu này 0.3s';
-      minusBtn.textContent = '-0.3';
+      minusBtn.title = 'Giảm độ dài câu này 0.3s';
+      minusBtn.textContent = '−';
       minusBtn.addEventListener('click', function () {
         cue.end = Math.max(Number((cue.start + 0.2).toFixed(2)), Number((cue.end - 0.3).toFixed(2)));
         renderSubtitleCues();
@@ -1799,25 +1999,57 @@
       var plusBtn = document.createElement('button');
       plusBtn.type = 'button';
       plusBtn.className = 'mini-btn';
-      plusBtn.title = 'Tăng thời lượng câu này 0.3s';
-      plusBtn.textContent = '+0.3';
+      plusBtn.title = 'Tăng độ dài câu này 0.3s';
+      plusBtn.textContent = '+';
       plusBtn.addEventListener('click', function () {
         cue.end = Number((cue.end + 0.3).toFixed(2));
         renderSubtitleCues();
       });
+      durGroup.appendChild(minusBtn);
+      durGroup.appendChild(plusBtn);
 
       var input = document.createElement('input');
       input.type = 'text';
       input.className = 'text-input small flex-1';
       input.value = cue.text;
+      input.addEventListener('mousedown', function () { row.draggable = false; });
+      input.addEventListener('blur', function () { row.draggable = true; });
       input.addEventListener('input', function () {
         tkState.subtitles[idx].text = input.value;
         if (idx === 0) renderSubtitleLivePreview();
       });
 
+      var insBtn = document.createElement('button');
+      insBtn.type = 'button';
+      insBtn.className = 'mini-btn';
+      insBtn.title = 'Chèn thêm 1 câu mới ngay dưới câu này';
+      insBtn.textContent = '+';
+      insBtn.addEventListener('click', function () {
+        var nextCue = tkState.subtitles[idx + 1];
+        var newStart = Number((cue.end + 0.05).toFixed(2));
+        var newEnd = nextCue
+          ? Math.max(Number((newStart + 0.4).toFixed(2)), Number((nextCue.start - 0.05).toFixed(2)))
+          : Number((newStart + 1.5).toFixed(2));
+        if (nextCue && newStart >= nextCue.start - 0.15) {
+          newStart = Number(((cue.start + cue.end) / 2).toFixed(2));
+          newEnd = Number((cue.end).toFixed(2));
+          cue.end = Math.max(Number((cue.start + 0.2).toFixed(2)), Number((newStart - 0.05).toFixed(2)));
+        }
+        tkState.subtitles.splice(idx + 1, 0, {
+          id: Date.now(),
+          start: newStart,
+          end: newEnd,
+          text: ''
+        });
+        renderSubtitleCues();
+        var inputs = box.querySelectorAll('input[type="text"]');
+        if (inputs[idx + 1]) inputs[idx + 1].focus();
+      });
+
       var delBtn = document.createElement('button');
       delBtn.type = 'button';
       delBtn.className = 'mini-btn';
+      delBtn.title = 'Xóa câu này';
       delBtn.textContent = '✕';
       delBtn.addEventListener('click', function () {
         tkState.subtitles.splice(idx, 1);
@@ -1825,11 +2057,13 @@
         renderSubtitleLivePreview();
       });
 
+      row.appendChild(handle);
       row.appendChild(timeSpan);
       row.appendChild(durSpan);
-      row.appendChild(minusBtn);
-      row.appendChild(plusBtn);
+      row.appendChild(posGroup);
+      row.appendChild(durGroup);
       row.appendChild(input);
+      row.appendChild(insBtn);
       row.appendChild(delBtn);
       box.appendChild(row);
     });
@@ -1859,39 +2093,83 @@
   }
 
   function applySubtitleStylePresetDefaults(style) {
-    var setColors = function (txtCol, accCol) {
+    var setColors = function (txtCol, accCol, shCol) {
       if ($('subTextColorInput')) $('subTextColorInput').value = txtCol;
       if ($('subTextColorDot')) $('subTextColorDot').style.background = txtCol;
       if ($('subTextColorHex')) $('subTextColorHex').textContent = txtCol.toUpperCase();
       if ($('subAccentColorInput')) $('subAccentColorInput').value = accCol;
       if ($('subAccentColorDot')) $('subAccentColorDot').style.background = accCol;
       if ($('subAccentColorHex')) $('subAccentColorHex').textContent = accCol.toUpperCase();
+      if (shCol && $('subShadowColorInput')) {
+        $('subShadowColorInput').value = shCol;
+        if ($('subShadowColorDot')) $('subShadowColorDot').style.background = shCol;
+      }
     };
+
+    if (String(style).indexOf('custom:') === 0) {
+      try {
+        var customMap = JSON.parse(localStorage.getItem('swiftedit_sub_custom_presets_v1') || '{}');
+        var p = customMap[style.slice(7)];
+        if (p) {
+          setColors(p.textColor || '#ffffff', p.accentColor || '#000000', p.shadowColor || '#000000');
+          if (p.fontFamily && $('subFontSelect')) $('subFontSelect').value = p.fontFamily;
+          if (p.fontSize && $('subFontSizeInput')) $('subFontSizeInput').value = p.fontSize;
+          if (p.posY && $('subPosYInput')) $('subPosYInput').value = p.posY;
+          if (p.opacityPct && $('subOpacityInput')) $('subOpacityInput').value = p.opacityPct;
+          if (p.strokeWidth !== undefined && $('subStrokeWidthInput')) $('subStrokeWidthInput').value = p.strokeWidth;
+          if (p.letterSpacing !== undefined && $('subLetterSpacingInput')) $('subLetterSpacingInput').value = p.letterSpacing;
+          if (p.lineHeight && $('subLineHeightInput')) $('subLineHeightInput').value = p.lineHeight;
+          if (p.align && $('subAlignSelect')) $('subAlignSelect').value = p.align;
+          if ($('subBoldCheck')) $('subBoldCheck').checked = Boolean(p.bold);
+          if ($('subItalicCheck')) $('subItalicCheck').checked = Boolean(p.italic);
+          if ($('subUpperCheck')) $('subUpperCheck').checked = Boolean(p.uppercase);
+          if ($('subShadowCheck')) $('subShadowCheck').checked = Boolean(p.shadow);
+          if (p.shadowBlur !== undefined && $('subShadowBlurInput')) $('subShadowBlurInput').value = p.shadowBlur;
+          if (p.shadowOffsetY !== undefined && $('subShadowOffsetInput')) $('subShadowOffsetInput').value = p.shadowOffsetY;
+          if (p.shadowOpacity !== undefined && $('subShadowOpacityInput')) $('subShadowOpacityInput').value = p.shadowOpacity;
+          if ($('subBgBoxCheck')) $('subBgBoxCheck').checked = Boolean(p.bgBox);
+          if (typeof p.fadeIn === 'boolean' && $('subFadeInCheck')) $('subFadeInCheck').checked = p.fadeIn;
+          if (typeof p.fadeOut === 'boolean' && $('subFadeOutCheck')) $('subFadeOutCheck').checked = p.fadeOut;
+          if (p.videoTrack && $('subVideoTrackInput')) $('subVideoTrackInput').value = p.videoTrack;
+          if (p.outputFormat && $('subOutputFormatSelect')) $('subOutputFormatSelect').value = p.outputFormat;
+          if ($('subShadowSettingsRow') && $('subShadowCheck')) {
+            $('subShadowSettingsRow').classList.toggle('hidden', !$('subShadowCheck').checked);
+          }
+          renderSubtitleLivePreview();
+          saveSubtitleSettings();
+          return;
+        }
+      } catch (_) {}
+    }
+
     if (style === 'pill_dark') {
-      setColors('#fde047', '#0c0c10');
+      setColors('#fde047', '#0c0c10', '#000000');
       $('subStrokeWidthInput').value = '0';
       $('subShadowCheck').checked = false;
       if ($('subBgBoxCheck')) $('subBgBoxCheck').checked = true;
     } else if (style === 'yellow_shadow') {
-      setColors('#facc15', '#111111');
+      setColors('#facc15', '#111111', '#000000');
       $('subStrokeWidthInput').value = '2';
       $('subShadowCheck').checked = true;
       if ($('subBgBoxCheck')) $('subBgBoxCheck').checked = false;
     } else if (style === 'pill_light') {
-      setColors('#111115', '#ffffff');
+      setColors('#111115', '#ffffff', '#000000');
       $('subStrokeWidthInput').value = '0';
       $('subShadowCheck').checked = false;
       if ($('subBgBoxCheck')) $('subBgBoxCheck').checked = true;
     } else if (style === 'cinematic_soft') {
-      setColors('#ffffff', '#000000');
+      setColors('#ffffff', '#000000', '#000000');
       $('subStrokeWidthInput').value = '1';
       $('subShadowCheck').checked = true;
       if ($('subBgBoxCheck')) $('subBgBoxCheck').checked = false;
     } else {
-      setColors('#ffffff', '#000000');
+      setColors('#ffffff', '#000000', '#000000');
       $('subStrokeWidthInput').value = '2';
       $('subShadowCheck').checked = true;
       if ($('subBgBoxCheck')) $('subBgBoxCheck').checked = false;
+    }
+    if ($('subShadowSettingsRow') && $('subShadowCheck')) {
+      $('subShadowSettingsRow').classList.toggle('hidden', !$('subShadowCheck').checked);
     }
     renderSubtitleLivePreview();
     saveSubtitleSettings();
@@ -1914,6 +2192,10 @@
       italic: $('subItalicCheck') ? $('subItalicCheck').checked : false,
       uppercase: $('subUpperCheck') ? $('subUpperCheck').checked : false,
       shadow: $('subShadowCheck') ? $('subShadowCheck').checked : true,
+      shadowBlur: Number($('subShadowBlurInput') && $('subShadowBlurInput').value) || 0,
+      shadowOffsetY: Number($('subShadowOffsetInput') && $('subShadowOffsetInput').value) || 0,
+      shadowOpacity: Number($('subShadowOpacityInput') && $('subShadowOpacityInput').value) || 85,
+      shadowColor: ($('subShadowColorInput') && $('subShadowColorInput').value) || '#000000',
       bgBox: $('subBgBoxCheck') ? $('subBgBoxCheck').checked : false
     };
   }
@@ -1990,12 +2272,18 @@
     lines.forEach(function (ln, idx) {
       var ly = startY + idx * lineHeight;
       if (opts.shadow) {
-        ctx.shadowColor = 'rgba(0, 0, 0, 0.85)';
-        ctx.shadowBlur = (style === 'cinematic_soft' ? 14 : 8) * scale;
-        ctx.shadowOffsetY = 2 * scale;
+        var shHex = String(opts.shadowColor || '#000000').replace('#', '');
+        var shR = parseInt(shHex.slice(0, 2), 16) || 0;
+        var shG = parseInt(shHex.slice(2, 4), 16) || 0;
+        var shB = parseInt(shHex.slice(4, 6), 16) || 0;
+        var shA = Math.max(0.05, Math.min(1, (Number(opts.shadowOpacity) || 85) / 100));
+        ctx.shadowColor = 'rgba(' + shR + ',' + shG + ',' + shB + ',' + shA.toFixed(2) + ')';
+        ctx.shadowBlur = Math.max(0, Number(opts.shadowBlur) !== undefined ? Number(opts.shadowBlur) : 12) * scale;
+        ctx.shadowOffsetY = (Number(opts.shadowOffsetY) || 0) * scale;
       } else {
         ctx.shadowColor = 'transparent';
         ctx.shadowBlur = 0;
+        ctx.shadowOffsetY = 0;
       }
       if (strokeW > 0 && !hasBgBox) {
         ctx.lineWidth = strokeW * 2;

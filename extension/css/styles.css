@@ -1497,7 +1497,49 @@ html, body {
 .sub-cue-row {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 4px;
+  padding: 2px 3px;
+  border-radius: 5px;
+  border: 1px solid transparent;
+}
+
+.sub-cue-row.dragging {
+  opacity: 0.45;
+}
+
+.sub-cue-row.drag-over {
+  border-color: var(--accent, #3b82f6);
+  background: rgba(59, 130, 246, 0.1);
+}
+
+.sub-drag-handle {
+  cursor: grab;
+  color: #6b7280;
+  font-size: 12px;
+  user-select: none;
+  padding: 0 2px;
+  flex-shrink: 0;
+}
+
+.sub-drag-handle:hover {
+  color: #d1d5db;
+}
+
+.sub-cue-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 1px;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 4px;
+  padding: 1px;
+  flex-shrink: 0;
+}
+
+.sub-cue-group .mini-btn {
+  padding: 2px 4px;
+  font-size: 10px;
+  min-width: 18px;
 }
 
 .sub-cue-time {
