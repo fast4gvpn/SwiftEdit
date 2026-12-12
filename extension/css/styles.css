@@ -1608,6 +1608,25 @@ html, body {
   color: #93c5fd;
   white-space: nowrap;
   flex-shrink: 0;
+  cursor: pointer;
+}
+
+.sub-cue-time:hover {
+  text-decoration: underline;
+  color: #bfdbfe;
+}
+
+.audio-ai-res-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 4px 0;
+  border-bottom: 1px dashed rgba(255, 255, 255, 0.07);
+}
+
+.audio-ai-res-row:last-child {
+  border-bottom: none;
 }
 
 .sub-cue-dur {

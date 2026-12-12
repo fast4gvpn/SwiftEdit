@@ -36,12 +36,13 @@ function buildTimelineAudioMix({ clips, ffmpegPath, outWavPath, originSec = 0, s
     const filterParts = [];
     const mixInputs = [];
 
+    const sr = String(Number(sampleRate) || 16000);
     valid.forEach((c, idx) => {
       const inPt = Math.max(0, Number(c.inPointSec) || 0);
       const dur = Math.max(0.05, Number(c.clipEndSec) - Number(c.clipStartSec));
       const delayMs = Math.max(0, Math.round((Number(c.clipStartSec) - originSec) * 1000));
       args.push('-ss', inPt.toFixed(3), '-t', dur.toFixed(3), '-i', c.filePath);
-      filterParts.push(`[${idx}:a]aformat=sample_rates=16000:channel_layouts=mono,adelay=${delayMs}|${delayMs}[a${idx}]`);
+      filterParts.push(`[${idx}:a]aformat=sample_rates=${sr}:channel_layouts=mono,adelay=${delayMs}|${delayMs}[a${idx}]`);
       mixInputs.push(`[a${idx}]`);
     });
 
@@ -51,7 +52,6 @@ function buildTimelineAudioMix({ clips, ffmpegPath, outWavPath, originSec = 0, s
       filterParts.push(`${mixInputs.join('')}amix=inputs=${valid.length}:duration=longest:normalize=0[aout]`);
     }
 
-    const sr = String(Number(sampleRate) || 16000);
     args.push('-filter_complex', filterParts.join(';'), '-map', '[aout]', '-ac', '1', '-ar', sr, '-c:a', 'pcm_s16le', outWavPath);
 
     execFile(ffmpegPath, args, { maxBuffer: 10 * 1024 * 1024 }, (err, _stdout, stderr) => {

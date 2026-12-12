@@ -455,16 +455,20 @@
                 <input type="checkbox" id="syncFromPlayheadCheck" />
                 <span>Chỉ đồng bộ các mảnh từ vị trí Playhead về cuối</span>
               </label>
-              <div class="action-row">
+              <div class="action-row" style="flex-wrap:wrap">
                 <button class="accent-btn small flex-1" id="syncColorSourceBtn" type="button">Đồng Bộ Mọi Mảnh Cùng Source</button>
                 <button class="secondary-btn small" id="autoLabelSourceBtn" type="button">🏷️ Tô Label Theo Source</button>
+                <button class="secondary-btn small" id="resetClipColorBtn" type="button" title="Xóa / Reset toàn bộ Lumetri Color trên clip đang chọn về gốc">🧹 Reset Màu Clip Chọn</button>
               </div>
             </div>
 
             <div class="tool-card">
               <div class="jobs-queue-header" style="margin-bottom:6px">
                 <div class="tool-card-title" style="margin:0">💾 Ô Nhớ Màu Nhanh (Basic, Curves, Wheels...)</div>
-                <button class="secondary-btn small" id="addColorSlotBtn" type="button">+ Thêm Ô</button>
+                <div class="recent-actions">
+                  <button class="mini-btn" id="clearAllColorSlotsBtn" type="button" title="Xóa trống toàn bộ dữ liệu các ô màu">↺ Xóa trống hết</button>
+                  <button class="secondary-btn small" id="addColorSlotBtn" type="button">+ Thêm Ô</button>
+                </div>
               </div>
               <div class="slots-grid" id="colorSlotsBox"></div>
             </div>
@@ -642,8 +646,16 @@
                   <button class="mini-btn" id="subShiftAllMinusBtn" type="button" title="Giảm độ dài hiển thị toàn bộ câu 0.3s">-0.3s</button>
                   <button class="mini-btn" id="subShiftAllPlusBtn" type="button" title="Tăng độ dài hiển thị toàn bộ câu 0.3s">+0.3s</button>
                   <button class="mini-btn" id="subSplitBtn" type="button" title="Tách các câu dài theo Max chữ/dòng">✂️ Tách</button>
+                  <button class="mini-btn" id="subToggleReplaceBtn" type="button" title="Tìm và thay thế từ nhanh trên toàn bộ câu">🔍 Thay</button>
+                  <button class="mini-btn" id="subImportSrtBtn" type="button" title="Nhập phụ đề từ file .SRT có sẵn">📂 Nhập</button>
                   <button class="mini-btn" id="subExportSrtBtn" type="button" title="Xuất ra file .SRT">📄 .SRT</button>
                 </div>
+              </div>
+
+              <div class="tool-row hidden" id="subReplaceBar" style="margin-bottom:4px">
+                <input type="text" id="subFindTextInput" class="text-input small flex-1" placeholder="Tìm từ sai..." />
+                <input type="text" id="subReplaceTextInput" class="text-input small flex-1" placeholder="Thay bằng..." />
+                <button class="secondary-btn small" id="subApplyReplaceBtn" type="button">Thay hết</button>
               </div>
 
               <div class="sub-cue-list" id="subCueList">
@@ -691,7 +703,8 @@
                   </div>
                   <div class="tool-row">
                     <label class="mini-field flex-1"><span>Cỡ chữ</span><input type="number" id="subFontSizeInput" class="text-input small" value="30" min="16" max="120" /></label>
-                    <label class="mini-field flex-1" title="Vị trí theo chiều dọc khung hình (hoặc kéo trực tiếp trên khung Preview)"><span>Vị trí Y%</span><input type="number" id="subPosYInput" class="text-input small" value="86" min="15" max="95" /></label>
+                    <label class="mini-field flex-1" title="Vị trí ngang khung hình (50% = giữa, hoặc kéo chuột trên Preview)"><span>Vị trí X%</span><input type="number" id="subPosXInput" class="text-input small" value="50" min="10" max="90" /></label>
+                    <label class="mini-field flex-1" title="Vị trí dọc khung hình (86% = dưới chuẩn, hoặc kéo chuột trên Preview)"><span>Vị trí Y%</span><input type="number" id="subPosYInput" class="text-input small" value="86" min="15" max="95" /></label>
                     <label class="mini-field flex-1" title="Độ mờ chữ/nền (100% = rõ nét)"><span>Độ mờ %</span><input type="number" id="subOpacityInput" class="text-input small" value="100" min="15" max="100" step="5" /></label>
                   </div>
                   <div class="tool-row">
@@ -746,14 +759,20 @@
                     </div>
                   </div>
 
-                  <div class="tool-row" style="flex-wrap:wrap;gap:8px 12px">
+                  <div class="tool-row" style="flex-wrap:wrap;gap:8px 12px;align-items:center">
                     <label class="checkbox-row" style="margin:0"><input type="checkbox" id="subBoldCheck" /><span>In đậm</span></label>
                     <label class="checkbox-row" style="margin:0"><input type="checkbox" id="subItalicCheck" /><span>In nghiêng</span></label>
                     <label class="checkbox-row" style="margin:0"><input type="checkbox" id="subUpperCheck" /><span>Viết hoa</span></label>
                     <label class="checkbox-row" style="margin:0"><input type="checkbox" id="subShadowCheck" checked /><span>Bóng đổ</span></label>
                     <label class="checkbox-row" style="margin:0"><input type="checkbox" id="subBgBoxCheck" /><span>Nền bo góc</span></label>
-                    <label class="checkbox-row" style="margin:0"><input type="checkbox" id="subFadeInCheck" checked /><span>Fade đầu mượt</span></label>
-                    <label class="checkbox-row" style="margin:0"><input type="checkbox" id="subFadeOutCheck" checked /><span>Fade cuối mượt</span></label>
+                    <label class="checkbox-row" style="margin:0"><input type="checkbox" id="subFadeInCheck" checked /><span>Fade đầu</span></label>
+                    <label class="checkbox-row" style="margin:0"><input type="checkbox" id="subFadeOutCheck" checked /><span>Fade cuối</span></label>
+                    <label class="mini-field" style="flex:0 0 96px" title="Độ dài hiệu ứng Fade đầu/cuối tính bằng số frame (6 frame ≈ 0.2s)"><span>Fade (fr)</span><input type="number" id="subFadeFramesInput" class="text-input small" value="6" min="2" max="30" /></label>
+                  </div>
+                  <div class="tool-row hidden" id="subBgSettingsRow" style="align-items:center">
+                    <label class="mini-field flex-1" title="Độ đậm mờ của hộp nền chữ (%)"><span>Đậm nền %</span><input type="number" id="subBgOpacityInput" class="text-input small" value="84" min="10" max="100" step="5" /></label>
+                    <label class="mini-field flex-1" title="Độ bo tròn góc hộp nền (px)"><span>Bo góc px</span><input type="number" id="subBgRadiusInput" class="text-input small" value="10" min="0" max="40" /></label>
+                    <label class="mini-field flex-1" title="Độ rộng đệm 2 bên hộp nền (px)"><span>Đệm ngang</span><input type="number" id="subBgPadInput" class="text-input small" value="20" min="6" max="64" /></label>
                   </div>
                   <div class="tool-row" id="subShadowSettingsRow" style="align-items:center">
                     <label class="mini-field flex-1" title="Độ nhòe bóng đổ (px)"><span>Mờ bóng</span><input type="number" id="subShadowBlurInput" class="text-input small" value="12" min="0" max="40" /></label>
@@ -845,6 +864,31 @@
                 </select>
               </div>
               <label class="checkbox-row" style="margin:0"><input type="checkbox" id="harmoWarmthCheck" checked /><span>Làm ấm &amp; nén nhẹ giọng nói (Broadcast EQ)</span></label>
+              <details class="artlist-bar" style="margin-top:2px">
+                <summary>🎛️ Tinh chỉnh chi tiết Cắt Gió, Độ Sáng Giọng &amp; Chuẩn Hóa Âm Lượng</summary>
+                <div class="artlist-bar-body" style="display:flex;flex-direction:column;gap:6px">
+                  <div class="tool-row">
+                    <label class="mini-field flex-1" title="Cắt tần số trầm/tiếng gió ù mic"><span>Cắt gió</span>
+                      <select id="harmoHighpassSelect" class="text-input small">
+                        <option value="0">Tắt (0 Hz)</option>
+                        <option value="80" selected>80 Hz (Chuẩn)</option>
+                        <option value="120">120 Hz (Gió mạnh)</option>
+                      </select>
+                    </label>
+                    <label class="mini-field flex-1" title="Tăng độ rõ nét chữ ở dải 3.6kHz (-3 đến +6 dB)"><span>Độ sáng dB</span>
+                      <input type="number" id="harmoPresenceInput" class="text-input small" value="2" min="-3" max="6" step="0.5" />
+                    </label>
+                  </div>
+                  <div class="tool-row">
+                    <select id="harmoLoudnessSelect" class="text-input small flex-1" title="Cân chỉnh âm lượng file xuất ra">
+                      <option value="none">Âm lượng xuất: Giữ nguyên mức gốc</option>
+                      <option value="lufs14">Chuẩn hóa -14 LUFS (Giọng to, đều chuẩn YouTube)</option>
+                      <option value="gain3">Tăng nhẹ +3 dB</option>
+                      <option value="gain6">Tăng mạnh +6 dB</option>
+                    </select>
+                  </div>
+                </div>
+              </details>
               <button type="button" class="accent-btn small" id="runHarmoBtn">✨ Lọc Tạp Âm &amp; Chống Ồn (HarmoChrono)</button>
             </div>
 
@@ -939,7 +983,10 @@
       <div class="jobs-queue hidden" id="jobsQueueBox">
         <div class="jobs-queue-header">
           <span class="section-label" style="margin:0">Đang xử lý song song (<span id="activeJobsCount">0</span>)</span>
-          <button class="link-muted" id="clearDoneJobsBtn" type="button">Ẩn mục xong</button>
+          <div class="recent-actions">
+            <button class="link-muted" id="clearDoneJobsBtn" type="button">Ẩn mục xong</button>
+            <button class="mini-btn" id="closeJobsQueueBtn" type="button" title="Đóng khung tiến trình">✕</button>
+          </div>
         </div>
         <div class="jobs-list" id="jobsList"></div>
       </div>
@@ -958,6 +1005,7 @@
           <button class="mini-btn" id="lastResultTlBtn" type="button">+TL</button>
           <button class="mini-btn" id="lastResultFinderBtn" type="button" title="Mở trong Finder">📂</button>
           <span class="drag-grip" title="Kéo vào Premiere">⋮⋮</span>
+          <button class="mini-btn" id="closeLastResultBtn" type="button" title="Đóng thanh kết quả">✕</button>
         </div>
       </div>
 

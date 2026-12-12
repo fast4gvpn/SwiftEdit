@@ -303,10 +303,41 @@ function extractAudioToWav48k({ inputPath, ffmpegPath, outWavPath, startSec, dur
   });
 }
 
-function applyVoiceWarmthEq({ inputWav, outputWav, ffmpegPath }) {
+function applyVoiceWarmthEq({
+  inputWav,
+  outputWav,
+  ffmpegPath,
+  warmth = true,
+  highpassHz = 80,
+  presenceDb = 2.0,
+  loudnessMode = 'none'
+}) {
   return new Promise((resolve, reject) => {
-    const filter = 'highpass=f=80,equalizer=f=210:t=q:w=1.2:g=2.5,equalizer=f=3600:t=q:w=1.4:g=2.0,acompressor=threshold=-18dB:ratio=2.4:attack=10:release=120';
-    execFile(ffmpegPath || 'ffmpeg', ['-y', '-i', inputWav, '-af', filter, '-ar', String(SAMPLE_RATE), '-c:a', 'pcm_s16le', outputWav], (err, _s, stderr) => {
+    const chain = [];
+    const hp = Number(highpassHz) || 0;
+    if (hp > 0) chain.push(`highpass=f=${hp}`);
+    if (warmth) {
+      chain.push('equalizer=f=210:t=q:w=1.2:g=2.5');
+    }
+    const pres = Number(presenceDb);
+    if (isFinite(pres) && Math.abs(pres) >= 0.2) {
+      chain.push(`equalizer=f=3600:t=q:w=1.4:g=${pres.toFixed(1)}`);
+    }
+    if (warmth) {
+      chain.push('acompressor=threshold=-18dB:ratio=2.4:attack=10:release=120');
+    }
+    if (loudnessMode === 'lufs14') {
+      chain.push('loudnorm=I=-14:TP=-1.5:LRA=11');
+    } else if (loudnessMode === 'gain3') {
+      chain.push('volume=3dB');
+    } else if (loudnessMode === 'gain6') {
+      chain.push('volume=6dB');
+    }
+    if (!chain.length) {
+      fs.copyFileSync(inputWav, outputWav);
+      return resolve(outputWav);
+    }
+    execFile(ffmpegPath || 'ffmpeg', ['-y', '-i', inputWav, '-af', chain.join(','), '-ar', String(SAMPLE_RATE), '-c:a', 'pcm_s16le', outputWav], (err, _s, stderr) => {
       if (err) reject(new Error(stderr || err.message));
       else resolve(outputWav);
     });
@@ -320,6 +351,9 @@ async function runHarmoChronoOnFile({
   modelTier = 'pro',
   wetRatio = 1.0,
   warmth = false,
+  highpassHz = 0,
+  presenceDb = 0,
+  loudnessMode = 'none',
   ffmpegPath = 'ffmpeg',
   ortGlobal,
   onProgress
@@ -356,10 +390,19 @@ async function runHarmoChronoOnFile({
   const samples = readWavMono48kFloat32(inputWav);
   const { clean, residual } = await proc.processBuffer(samples, wetRatio, onProgress);
 
-  const rawCleanOut = warmth ? outCleanWav + '.pre_eq.wav' : outCleanWav;
+  const needsPost = Boolean(warmth || Number(highpassHz) > 0 || Math.abs(Number(presenceDb) || 0) >= 0.2 || (loudnessMode && loudnessMode !== 'none'));
+  const rawCleanOut = needsPost ? outCleanWav + '.pre_eq.wav' : outCleanWav;
   writeWavMono48kFromFloat32(rawCleanOut, clean, SAMPLE_RATE);
-  if (warmth) {
-    await applyVoiceWarmthEq({ inputWav: rawCleanOut, outputWav: outCleanWav, ffmpegPath });
+  if (needsPost) {
+    await applyVoiceWarmthEq({
+      inputWav: rawCleanOut,
+      outputWav: outCleanWav,
+      ffmpegPath,
+      warmth,
+      highpassHz: warmth && !Number(highpassHz) ? 80 : Number(highpassHz) || 0,
+      presenceDb: warmth && !Number(presenceDb) ? 2.0 : Number(presenceDb) || 0,
+      loudnessMode: loudnessMode || 'none'
+    });
     try { fs.unlinkSync(rawCleanOut); } catch (_) {}
   }
   if (outResidualWav) {
@@ -443,6 +486,9 @@ function runHarmoChronoAsync({
   modelTier = 'base',
   wetRatio = 0.85,
   warmth = false,
+  highpassHz = 0,
+  presenceDb = 0,
+  loudnessMode = 'none',
   ffmpegPath = 'ffmpeg',
   loadOrtFallback,
   onProgress
@@ -459,7 +505,10 @@ function runHarmoChronoAsync({
         modelTier,
         String(wetRatio),
         warmth ? '1' : '0',
-        ffmpegPath || 'ffmpeg'
+        ffmpegPath || 'ffmpeg',
+        String(Number(highpassHz) || 0),
+        String(Number(presenceDb) || 0),
+        String(loudnessMode || 'none')
       ];
       const child = spawn(nodeBin, args, { stdio: ['ignore', 'pipe', 'pipe'] });
       let errBuf = '';
@@ -494,6 +543,9 @@ function runHarmoChronoAsync({
       modelTier,
       wetRatio,
       warmth,
+      highpassHz,
+      presenceDb,
+      loudnessMode,
       ffmpegPath,
       ortGlobal,
       onProgress

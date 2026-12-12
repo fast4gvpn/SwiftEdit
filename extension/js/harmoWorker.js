@@ -14,7 +14,10 @@ async function main() {
     modelTier,
     wetStr,
     warmthStr,
-    ffmpegPath
+    ffmpegPath,
+    highpassStr,
+    presenceStr,
+    loudnessMode
   ] = process.argv.slice(2);
 
   if (!inputWav || !outCleanWav) {
@@ -31,6 +34,9 @@ async function main() {
     modelTier: modelTier || 'base',
     wetRatio: Number(wetStr) || 0.85,
     warmth: warmthStr === '1',
+    highpassHz: Number(highpassStr) || 0,
+    presenceDb: Number(presenceStr) || 0,
+    loudnessMode: loudnessMode || 'none',
     ffmpegPath: ffmpegPath || 'ffmpeg',
     ortGlobal: ort,
     onProgress: (pct) => {

@@ -478,3 +478,51 @@ test('audioAiEngine WAV 48kHz roundtrip & HarmoChronoRunner module exports', asy
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('host.jsx _etStringify safely escapes binary Lumetri Curve/LUT control bytes & post-EQ works', async () => {
+  const vm = require('vm');
+  const jsxSrc = fs.readFileSync(path.join(EXTENSION_ROOT, 'jsx', 'host.jsx'), 'utf8');
+  const ctx = {};
+  vm.createContext(ctx);
+  vm.runInContext(jsxSrc, ctx);
+
+  // Simulate binary Lumetri Color Curve / LUT blob containing NUL and control characters
+  const binaryCurveBlob = 'LUMETRI\x00\x01\x02\x07\x08\x0b\x0c\x1f"\\CurveData\u2028\u2029END';
+  const payload = {
+    ok: true,
+    clipName: 'Adjustment Layer',
+    values: [{ idx: 14, name: 'RGB Curves', val: binaryCurveBlob }]
+  };
+  const jsonStr = ctx._etStringify(payload);
+  assert.equal(jsonStr.indexOf('\x00'), -1, 'Serialized JSON must contain zero raw NUL bytes');
+  const parsed = JSON.parse(jsonStr);
+  assert.equal(parsed.values[0].val, binaryCurveBlob);
+  assert.equal(typeof ctx.dowstreamResetSelectedLumetri, 'function');
+
+  // Verify detailed EQ + highpass + gain post-processing
+  const audioAi = require('../extension/js/audioAiEngine');
+  const bins = engine.resolveBinaries(EXTENSION_ROOT);
+  if (bins.ffmpeg) {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'swiftedit-eq-'));
+    try {
+      const inWav = path.join(tmpDir, 'in.wav');
+      const outWav = path.join(tmpDir, 'out.wav');
+      const samples = new Float32Array(24000);
+      for (let i = 0; i < samples.length; i++) samples[i] = Math.sin((2 * Math.PI * 300 * i) / 48000) * 0.3;
+      audioAi.writeWavMono48kFromFloat32(inWav, samples, 48000);
+      await audioAi.applyVoiceWarmthEq({
+        inputWav: inWav,
+        outputWav: outWav,
+        ffmpegPath: bins.ffmpeg,
+        warmth: true,
+        highpassHz: 120,
+        presenceDb: 2.5,
+        loudnessMode: 'gain3'
+      });
+      const outSamples = audioAi.readWavMono48kFloat32(outWav);
+      assert.equal(outSamples.length, 24000);
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  }
+});

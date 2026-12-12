@@ -7,13 +7,27 @@ function _dsEscapeJson(str) {
   if (str === null || str === undefined) {
     return '""';
   }
-  var s = String(str)
-    .replace(/\\/g, '\\\\')
-    .replace(/"/g, '\\"')
-    .replace(/\r/g, '\\r')
-    .replace(/\n/g, '\\n')
-    .replace(/\t/g, '\\t');
-  return '"' + s + '"';
+  var raw = String(str);
+  var out = '"';
+  for (var i = 0; i < raw.length; i++) {
+    var ch = raw.charAt(i);
+    var code = raw.charCodeAt(i);
+    if (ch === '\\') out += '\\\\';
+    else if (ch === '"') out += '\\"';
+    else if (code === 8) out += '\\b';
+    else if (code === 9) out += '\\t';
+    else if (code === 10) out += '\\n';
+    else if (code === 12) out += '\\f';
+    else if (code === 13) out += '\\r';
+    else if (code < 32 || code === 0x2028 || code === 0x2029) {
+      var hex = code.toString(16);
+      while (hex.length < 4) hex = '0' + hex;
+      out += '\\u' + hex;
+    } else {
+      out += ch;
+    }
+  }
+  return out + '"';
 }
 
 function _dsJsonResult(obj) {
@@ -752,6 +766,22 @@ function dowstreamSyncColorBySource(optionsJson) {
   }
 }
 
+function _etFindAllComponents(clip, names) {
+  var found = [];
+  if (!clip || !clip.components) return found;
+  for (var i = 0; i < clip.components.numItems; i++) {
+    var comp = clip.components[i];
+    if (!comp) continue;
+    for (var k = 0; k < names.length; k++) {
+      if (comp.matchName === names[k] || comp.displayName === names[k]) {
+        found.push(comp);
+        break;
+      }
+    }
+  }
+  return found;
+}
+
 function dowstreamCaptureColorSlot() {
   try {
     var seq = app.project && app.project.activeSequence;
@@ -759,13 +789,20 @@ function dowstreamCaptureColorSlot() {
     var selected = _etGetSelectedClips(seq, 'video');
     if (!selected.length) return _etStringify({ ok: false, error: 'H\u00e3y ch\u1ecdn 1 clip c\u00f3 Lumetri Color \u0111\u1ec3 l\u01b0u \u00f4 m\u00e0u.' });
 
-    var lumetri = _etFindComponent(selected[0].clip, ['AE.ADBE Lumetri', 'ADBE Lumetri', 'Lumetri Color']);
-    if (!lumetri) return _etStringify({ ok: false, error: 'Clip \u0111ang ch\u1ecdn ch\u01b0a c\u00f3 Lumetri Color.' });
+    var lumetriNames = ['AE.ADBE Lumetri', 'ADBE Lumetri', 'Lumetri Color'];
+    var lumetris = _etFindAllComponents(selected[0].clip, lumetriNames);
+    if (!lumetris.length) return _etStringify({ ok: false, error: 'Clip \u0111ang ch\u1ecdn ch\u01b0a c\u00f3 Lumetri Color.' });
+
+    var instances = [];
+    for (var i = 0; i < lumetris.length; i++) {
+      instances.push(_etReadComponentValues(lumetris[i]));
+    }
 
     return _etStringify({
       ok: true,
-      clipName: selected[0].clip.name,
-      values: _etReadComponentValues(lumetri)
+      clipName: selected[0].clip.name || 'Clip',
+      values: instances[0] || [],
+      instances: instances
     });
   } catch (e) {
     return _etStringify({ ok: false, error: String(e) });
@@ -780,21 +817,89 @@ function dowstreamApplyColorSlot(valuesJson) {
     if (!selected.length) return _etStringify({ ok: false, error: 'H\u00e3y ch\u1ecdn c\u00e1c clip c\u1ea7n \u00e1p \u00f4 m\u00e0u.' });
 
     var parsed = _etParseJson(valuesJson);
-    var values = parsed.values || [];
-    if (!values.length) return _etStringify({ ok: false, error: '\u00d4 m\u00e0u n\u00e0y \u0111ang tr\u1ed1ng.' });
+    var instances = (parsed.instances && parsed.instances.length) ? parsed.instances : (parsed.values && parsed.values.length ? [parsed.values] : []);
+    if (!instances.length) return _etStringify({ ok: false, error: '\u00d4 m\u00e0u n\u00e0y \u0111ang tr\u1ed1ng.' });
 
     var qeSeq = _etEnsureQE();
     var lumetriNames = ['AE.ADBE Lumetri', 'ADBE Lumetri', 'Lumetri Color'];
     var applied = 0;
 
     for (var i = 0; i < selected.length; i++) {
-      var comp = _etAddEffectIfMissing(qeSeq, selected[i], lumetriNames, 'Lumetri Color', false);
-      if (comp) {
-        _etWriteComponentValues(comp, values);
+      var entry = selected[i];
+      var existingList = _etFindAllComponents(entry.clip, lumetriNames);
+      while (existingList.length < instances.length && qeSeq) {
+        var qeItem = _etGetQeTrackItem(qeSeq, false, entry.trackIndex, entry.clip.start.ticks);
+        var eff = qe.project.getVideoEffectByName('Lumetri Color');
+        if (!qeItem || !eff) break;
+        qeItem.addVideoEffect(eff);
+        existingList = _etFindAllComponents(entry.clip, lumetriNames);
+        if (!existingList.length) break;
+      }
+      if (existingList.length) {
+        for (var m = 0; m < instances.length && m < existingList.length; m++) {
+          _etWriteComponentValues(existingList[m], instances[m]);
+        }
         applied++;
       }
     }
     return _etStringify({ ok: true, applied: applied });
+  } catch (e) {
+    return _etStringify({ ok: false, error: String(e) });
+  }
+}
+
+function dowstreamResetSelectedLumetri() {
+  try {
+    var seq = app.project && app.project.activeSequence;
+    if (!seq) return _etStringify({ ok: false, error: 'Ch\u01b0a m\u1edf Sequence.' });
+    var selected = _etGetSelectedClips(seq, 'video');
+    if (!selected.length) return _etStringify({ ok: false, error: 'H\u00e3y ch\u1ecdn clip c\u1ea7n x\u00f3a / reset Lumetri Color.' });
+
+    var lumetriNames = ['AE.ADBE Lumetri', 'ADBE Lumetri', 'Lumetri Color'];
+    var qeSeq = _etEnsureQE();
+    var resetCount = 0;
+
+    for (var i = 0; i < selected.length; i++) {
+      var entry = selected[i];
+      var removedViaQe = false;
+      if (qeSeq) {
+        try {
+          var qeItem = _etGetQeTrackItem(qeSeq, false, entry.trackIndex, entry.clip.start.ticks);
+          if (qeItem && typeof qeItem.numComponents === 'number') {
+            for (var c = qeItem.numComponents - 1; c >= 0; c--) {
+              var qComp = qeItem.getComponentAt(c);
+              if (qComp && (qComp.name === 'Lumetri Color' || qComp.matchName === 'AE.ADBE Lumetri') && qComp.remove) {
+                qComp.remove();
+                removedViaQe = true;
+              }
+            }
+          }
+        } catch (_qeRmErr) {}
+      }
+
+      if (!removedViaQe) {
+        var comps = _etFindAllComponents(entry.clip, lumetriNames);
+        for (var m = 0; m < comps.length; m++) {
+          var comp = comps[m];
+          if (!comp || !comp.properties) continue;
+          for (var p = 0; p < comp.properties.numItems; p++) {
+            var prop = comp.properties[p];
+            if (!prop) continue;
+            var dn = String(prop.displayName || '');
+            try {
+              if (/^(Exposure|Contrast|Highlights|Shadows|Whites|Blacks|Temperature|Tint|Vibrance)$/i.test(dn)) {
+                prop.setValue(0, true);
+              } else if (/^(Saturation|Sharpen)$/i.test(dn)) {
+                prop.setValue(100, true);
+              }
+            } catch (_rstErr) {}
+          }
+          removedViaQe = true;
+        }
+      }
+      if (removedViaQe) resetCount++;
+    }
+    return _etStringify({ ok: true, resetCount: resetCount });
   } catch (e) {
     return _etStringify({ ok: false, error: String(e) });
   }
@@ -1487,7 +1592,14 @@ function dowstreamRazorAtBeatMarkers(optionsJson) {
     if (!qeSeq) return _etStringify({ ok: false, error: 'Kh\u00f4ng kh\u1edfi t\u1ea1o \u0111\u01b0\u1ee3c QE \u0111\u1ec3 c\u1eaft Razor.' });
 
     var opts = _etParseJson(optionsJson);
-    var vTrackIdx = Math.max(0, (Number(opts.videoTrack) || 1) - 1);
+    var reqTrack = Number(opts.videoTrack) || 0;
+    var vTrackIdx = 0;
+    if (reqTrack > 0) {
+      vTrackIdx = reqTrack - 1;
+    } else {
+      var selV = _etGetSelectedClips(seq, 'video');
+      vTrackIdx = selV.length > 0 ? selV[0].trackIndex : 0;
+    }
     var qeTrack = qeSeq.getVideoTrackAt(vTrackIdx);
     if (!qeTrack) return _etStringify({ ok: false, error: 'Kh\u00f4ng t\u00ecm th\u1ea5y Video Track V' + (vTrackIdx + 1) });
 
@@ -1503,7 +1615,7 @@ function dowstreamRazorAtBeatMarkers(optionsJson) {
       }
       m = seq.markers.getNextMarker(m);
     }
-    return _etStringify({ ok: true, cuts: cuts });
+    return _etStringify({ ok: true, cuts: cuts, track: 'V' + (vTrackIdx + 1) });
   } catch (e) {
     return _etStringify({ ok: false, error: String(e) });
   }
@@ -2958,6 +3070,8 @@ function dowstreamInsertSubtitleGraphicsBatch(payloadJson) {
     var demoTransform = payload.demoTransform || null;
     var fadeIn = Boolean(payload.fadeIn);
     var fadeOut = Boolean(payload.fadeOut || payload.addCrossDissolve);
+    var fadeFr = Math.max(2, Math.min(30, Math.round(Number(payload.fadeFrames) || 6)));
+    var fadeTc = '00;00;00;' + (fadeFr < 10 ? ('0' + fadeFr) : String(fadeFr));
     var deletedPaths = [];
 
     if (payload.replacePrevious && items.length) {
@@ -3009,8 +3123,8 @@ function dowstreamInsertSubtitleGraphicsBatch(payloadJson) {
               var qeItemM = _etGetQeTrackItem(qeSeqM, false, trackIdx, mgtClip.start.ticks);
               var cdM = qe.project.getVideoTransitionByName('Cross Dissolve');
               if (qeItemM && cdM) {
-                if (fadeIn) qeItemM.addTransition(cdM, true, '00;00;00;06');
-                if (fadeOut) qeItemM.addTransition(cdM, false, '00;00;00;06');
+                if (fadeIn) qeItemM.addTransition(cdM, true, fadeTc);
+                if (fadeOut) qeItemM.addTransition(cdM, false, fadeTc);
               }
             } catch (_cdMErr) {}
           }
@@ -3057,8 +3171,8 @@ function dowstreamInsertSubtitleGraphicsBatch(payloadJson) {
               var qeSubItem = _etGetQeTrackItem(qeSeqSub, false, trackIdx, cl.start.ticks);
               var cd = qe.project.getVideoTransitionByName('Cross Dissolve');
               if (qeSubItem && cd) {
-                if (fadeIn) qeSubItem.addTransition(cd, true, '00;00;00;06');
-                if (fadeOut) qeSubItem.addTransition(cd, false, '00;00;00;06');
+                if (fadeIn) qeSubItem.addTransition(cd, true, fadeTc);
+                if (fadeOut) qeSubItem.addTransition(cd, false, fadeTc);
               }
             } catch (_cdErr) {}
           }

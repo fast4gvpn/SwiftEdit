@@ -245,15 +245,57 @@
     });
   }
 
-  /* 2. Color Sync & Dynamic Memory Slots (6 default + Add) */
-  function loadColorSlots() {
+  /* 2. Color Sync & Dynamic Memory Slots (6 default + Add + Disk Persistence) */
+  function getColorSlotsFilePath() {
+    if (!appBridge || !appBridge.hasNode || !nodePath) return '';
     try {
-      var raw = JSON.parse(localStorage.getItem(COLOR_SLOTS_KEY) || '[]');
-      if (Array.isArray(raw) && raw.length >= 4) {
-        tkState.colorSlots = raw;
-        while (tkState.colorSlots.length < 6) tkState.colorSlots.push(null);
-      }
-    } catch (_) {}
+      var os = appBridge.nodeRequire('os');
+      var baseDir = process.platform === 'win32'
+        ? nodePath.join(process.env.LOCALAPPDATA || nodePath.join(os.homedir(), 'AppData', 'Local'), 'SwiftEdit')
+        : nodePath.join(os.homedir(), '.swiftedit');
+      return nodePath.join(baseDir, 'color_slots.json');
+    } catch (_) {
+      return '';
+    }
+  }
+
+  function persistColorSlots() {
+    var json = JSON.stringify(tkState.colorSlots);
+    var fp = getColorSlotsFilePath();
+    if (fp && appBridge && appBridge.hasNode) {
+      try {
+        var fs = appBridge.nodeRequire('fs');
+        fs.mkdirSync(nodePath.dirname(fp), { recursive: true });
+        fs.writeFileSync(fp, json, 'utf8');
+      } catch (_) {}
+    }
+    try {
+      localStorage.setItem(COLOR_SLOTS_KEY, json);
+    } catch (_) {
+      // Ignore QuotaExceededError when large LUT/Curve blobs are stored on disk
+    }
+  }
+
+  function loadColorSlots() {
+    var loaded = null;
+    var fp = getColorSlotsFilePath();
+    if (fp && appBridge && appBridge.hasNode) {
+      try {
+        var fs = appBridge.nodeRequire('fs');
+        if (fs.existsSync(fp)) {
+          loaded = JSON.parse(fs.readFileSync(fp, 'utf8'));
+        }
+      } catch (_) {}
+    }
+    if (!loaded) {
+      try {
+        loaded = JSON.parse(localStorage.getItem(COLOR_SLOTS_KEY) || '[]');
+      } catch (_) {}
+    }
+    if (Array.isArray(loaded) && loaded.length >= 4) {
+      tkState.colorSlots = loaded;
+      while (tkState.colorSlots.length < 6) tkState.colorSlots.push(null);
+    }
     renderColorSlots();
   }
 
@@ -268,13 +310,28 @@
     box.innerHTML = '';
     for (var i = 0; i < tkState.colorSlots.length; i++) {
       var slot = tkState.colorSlots[i];
+      var hasData = Boolean(slot && ((slot.values && slot.values.length) || (slot.instances && slot.instances.length)));
+      var customLabel = (slot && slot.customLabel) ? slot.customLabel : getSlotDefaultName(i);
       var row = document.createElement('div');
       row.className = 'slot-item';
       row.setAttribute('data-slot', String(i));
 
       var label = document.createElement('span');
       label.className = 'slot-name';
-      label.textContent = 'Ô ' + (i + 1) + ': ' + getSlotDefaultName(i) + (slot ? (' ✓ [' + slot.clipName + ']') : ' (Trống)');
+      label.title = 'Nháy đúp để đổi tên ô màu này';
+      label.textContent = 'Ô ' + (i + 1) + ': ' + customLabel + (hasData ? (' ✓ [' + (slot.clipName || 'Đã lưu') + ']') : ' (Trống)');
+      (function (slotIdx, curLabel) {
+        label.addEventListener('dblclick', function () {
+          var nextName = window.prompt('Đổi tên Ô ' + (slotIdx + 1) + ':', curLabel);
+          if (nextName && nextName.trim()) {
+            var curObj = tkState.colorSlots[slotIdx] || {};
+            curObj.customLabel = nextName.trim();
+            tkState.colorSlots[slotIdx] = curObj;
+            persistColorSlots();
+            renderColorSlots();
+          }
+        });
+      })(i, customLabel);
 
       var actions = document.createElement('div');
       actions.className = 'recent-actions';
@@ -294,12 +351,22 @@
       actions.appendChild(saveBtn);
       actions.appendChild(applyBtn);
 
+      if (hasData) {
+        var clearBtn = document.createElement('button');
+        clearBtn.className = 'mini-btn slot-clear-btn';
+        clearBtn.type = 'button';
+        clearBtn.setAttribute('data-slot', String(i));
+        clearBtn.title = 'Xóa trống màu đã lưu trong ô này (reset về Trống)';
+        clearBtn.textContent = '↺';
+        actions.appendChild(clearBtn);
+      }
+
       if (i >= 6) {
         var delBtn = document.createElement('button');
         delBtn.className = 'mini-btn slot-del-btn';
         delBtn.type = 'button';
         delBtn.setAttribute('data-slot', String(i));
-        delBtn.title = 'Xóa ô màu này';
+        delBtn.title = 'Xóa hẳn ô phụ này';
         delBtn.textContent = '✕';
         actions.appendChild(delBtn);
       }
@@ -311,9 +378,15 @@
   }
 
   async function saveColorSlot(idx) {
+    var prevCustomLabel = tkState.colorSlots[idx] && tkState.colorSlots[idx].customLabel;
     if (!appBridge.isCEP) {
-      tkState.colorSlots[idx] = { clipName: 'Clip_Mau_' + (idx + 1), values: [{ idx: 0, name: 'Exposure', val: 0.5 }] };
-      localStorage.setItem(COLOR_SLOTS_KEY, JSON.stringify(tkState.colorSlots));
+      tkState.colorSlots[idx] = {
+        customLabel: prevCustomLabel || '',
+        clipName: 'Clip_Mau_' + (idx + 1),
+        values: [{ idx: 0, name: 'Exposure', val: 0.5 }],
+        instances: [[{ idx: 0, name: 'Exposure', val: 0.5 }]]
+      };
+      persistColorSlots();
       renderColorSlots();
       appBridge.showToast('[Giả lập] Đã lưu màu vào Ô ' + (idx + 1), 'success');
       return;
@@ -323,19 +396,25 @@
       appBridge.showToast((res && res.error) || 'Không lưu được ô màu.', 'error');
       return;
     }
-    tkState.colorSlots[idx] = { clipName: res.clipName, values: res.values };
-    localStorage.setItem(COLOR_SLOTS_KEY, JSON.stringify(tkState.colorSlots));
+    tkState.colorSlots[idx] = {
+      customLabel: prevCustomLabel || '',
+      clipName: res.clipName,
+      values: res.values || [],
+      instances: res.instances || (res.values ? [res.values] : [])
+    };
+    persistColorSlots();
     renderColorSlots();
     appBridge.showToast('Đã lưu Lumetri của "' + res.clipName + '" vào Ô ' + (idx + 1), 'success');
   }
 
   async function applyColorSlot(idx) {
     var slot = tkState.colorSlots[idx];
-    if (!slot) {
+    var hasData = Boolean(slot && ((slot.values && slot.values.length) || (slot.instances && slot.instances.length)));
+    if (!hasData) {
       appBridge.showToast('Ô màu ' + (idx + 1) + ' đang trống — hãy bấm Lưu trước.', 'error');
       return;
     }
-    var res = await callExtendScript('dowstreamApplyColorSlot', { values: slot.values }, 'Áp Ô Màu ' + (idx + 1));
+    var res = await callExtendScript('dowstreamApplyColorSlot', { values: slot.values, instances: slot.instances }, 'Áp Ô Màu ' + (idx + 1));
     if (res.ok && !res.simulated) {
       appBridge.showToast('Đã áp màu Ô ' + (idx + 1) + ' cho ' + res.applied + ' clip.', 'success');
     }
@@ -1113,23 +1192,52 @@
         appBridge.showToast('Đã phân màu Label cho ' + res.sourcesLabeled + ' file video gốc!', 'success');
       }
     });
+    if ($('resetClipColorBtn')) {
+      $('resetClipColorBtn').addEventListener('click', async function () {
+        var res = await callExtendScript('dowstreamResetSelectedLumetri', {}, 'Reset màu Lumetri trên clip đang chọn');
+        if (res.ok && !res.simulated) {
+          appBridge.showToast('🧹 Đã xóa / reset Lumetri Color cho ' + res.resetCount + ' clip về gốc!', 'success');
+        }
+      });
+    }
     $('colorSlotsBox').addEventListener('click', function (e) {
       var saveBtn = e.target.closest('.slot-save-btn');
       if (saveBtn) return saveColorSlot(Number(saveBtn.getAttribute('data-slot')));
       var applyBtn = e.target.closest('.slot-apply-btn');
       if (applyBtn) return applyColorSlot(Number(applyBtn.getAttribute('data-slot')));
+      var clearBtn = e.target.closest('.slot-clear-btn');
+      if (clearBtn) {
+        var clrIdx = Number(clearBtn.getAttribute('data-slot'));
+        var keptLabel = tkState.colorSlots[clrIdx] && tkState.colorSlots[clrIdx].customLabel;
+        tkState.colorSlots[clrIdx] = keptLabel ? { customLabel: keptLabel } : null;
+        persistColorSlots();
+        renderColorSlots();
+        appBridge.showToast('↺ Đã xóa trống Ô ' + (clrIdx + 1) + '!', 'info');
+        return;
+      }
       var delBtn = e.target.closest('.slot-del-btn');
       if (delBtn) {
         var delIdx = Number(delBtn.getAttribute('data-slot'));
         tkState.colorSlots.splice(delIdx, 1);
-        localStorage.setItem(COLOR_SLOTS_KEY, JSON.stringify(tkState.colorSlots));
+        persistColorSlots();
         renderColorSlots();
       }
     });
+    if ($('clearAllColorSlotsBtn')) {
+      $('clearAllColorSlotsBtn').addEventListener('click', function () {
+        for (var i = 0; i < tkState.colorSlots.length; i++) {
+          var lbl = tkState.colorSlots[i] && tkState.colorSlots[i].customLabel;
+          tkState.colorSlots[i] = lbl ? { customLabel: lbl } : null;
+        }
+        persistColorSlots();
+        renderColorSlots();
+        appBridge.showToast('↺ Đã xóa trống toàn bộ các ô nhớ màu!', 'info');
+      });
+    }
     if ($('addColorSlotBtn')) {
       $('addColorSlotBtn').addEventListener('click', function () {
         tkState.colorSlots.push(null);
-        localStorage.setItem(COLOR_SLOTS_KEY, JSON.stringify(tkState.colorSlots));
+        persistColorSlots();
         renderColorSlots();
       });
     }
@@ -1138,9 +1246,9 @@
     $('analyzeBeatBtn').addEventListener('click', handleAnalyzeBeats);
     $('insertBeatMarkersBtn').addEventListener('click', handleInsertBeatMarkers);
     $('razorAtBeatsBtn').addEventListener('click', async function () {
-      var res = await callExtendScript('dowstreamRazorAtBeatMarkers', { videoTrack: 1 }, 'Cắt Razor V1 theo Beat');
+      var res = await callExtendScript('dowstreamRazorAtBeatMarkers', { videoTrack: 0 }, 'Cắt Razor theo Beat');
       if (res.ok && !res.simulated) {
-        appBridge.showToast('Đã cắt ' + res.cuts + ' điểm theo Beat trên V1!', 'success');
+        appBridge.showToast('Đã cắt ' + res.cuts + ' điểm theo Beat trên ' + (res.track || 'V1') + '!', 'success');
       }
     });
     $('clearBeatMarkersBtn').addEventListener('click', async function () {
@@ -1220,46 +1328,48 @@
       $('subFontNextBtn').addEventListener('click', function () { stepFontSelection(1); });
     }
 
-    ['subFontSelect', 'subAlignSelect', 'subFontSizeInput', 'subPosYInput', 'subOpacityInput', 'subTextColorInput', 'subAccentColorInput', 'subStrokeWidthInput', 'subLetterSpacingInput', 'subLineHeightInput', 'subBoldCheck', 'subItalicCheck', 'subUpperCheck', 'subShadowCheck', 'subShadowBlurInput', 'subShadowOffsetInput', 'subShadowOpacityInput', 'subShadowColorInput', 'subBgBoxCheck', 'subFadeInCheck', 'subFadeOutCheck', 'subPreviewSampleInput', 'subVideoTrackInput', 'subOutputFormatSelect'].forEach(function (id) {
+    ['subFontSelect', 'subAlignSelect', 'subFontSizeInput', 'subPosXInput', 'subPosYInput', 'subOpacityInput', 'subTextColorInput', 'subAccentColorInput', 'subStrokeWidthInput', 'subLetterSpacingInput', 'subLineHeightInput', 'subBoldCheck', 'subItalicCheck', 'subUpperCheck', 'subShadowCheck', 'subShadowBlurInput', 'subShadowOffsetInput', 'subShadowOpacityInput', 'subShadowColorInput', 'subBgBoxCheck', 'subBgOpacityInput', 'subBgRadiusInput', 'subBgPadInput', 'subFadeInCheck', 'subFadeOutCheck', 'subFadeFramesInput', 'subPreviewSampleInput', 'subVideoTrackInput', 'subOutputFormatSelect'].forEach(function (id) {
       if ($(id)) {
-        $(id).addEventListener('input', function () {
+        var onSubStyleChange = function () {
           if (id === 'subShadowCheck' && $('subShadowSettingsRow')) {
             $('subShadowSettingsRow').classList.toggle('hidden', !$('subShadowCheck').checked);
           }
-          renderSubtitleLivePreview();
-          saveSubtitleSettings();
-        });
-        $(id).addEventListener('change', function () {
-          if (id === 'subShadowCheck' && $('subShadowSettingsRow')) {
-            $('subShadowSettingsRow').classList.toggle('hidden', !$('subShadowCheck').checked);
+          if (id === 'subBgBoxCheck' && $('subBgSettingsRow')) {
+            $('subBgSettingsRow').classList.toggle('hidden', !$('subBgBoxCheck').checked);
           }
           renderSubtitleLivePreview();
           saveSubtitleSettings();
-        });
+        };
+        $(id).addEventListener('input', onSubStyleChange);
+        $(id).addEventListener('change', onSubStyleChange);
       }
     });
 
-    // Drag vertically on Live Preview to adjust Vị trí Y%
+    // Drag 2D (X% and Y%) on Live Preview, double-click to recenter X=50%
     var previewCanvas = $('subLivePreviewCanvas');
     if (previewCanvas) {
       var previewDragging = false;
-      var updatePosYFromPointer = function (clientY) {
+      var updatePosFromPointer = function (clientX, clientY) {
         var rect = previewCanvas.getBoundingClientRect();
-        if (!rect.height) return;
-        var pct = Math.round(((clientY - rect.top) / rect.height) * 100);
-        pct = Math.max(15, Math.min(95, pct));
-        if ($('subPosYInput')) {
-          $('subPosYInput').value = String(pct);
-          renderSubtitleLivePreview();
-          saveSubtitleSettings();
-        }
+        if (!rect.height || !rect.width) return;
+        var pctX = Math.max(10, Math.min(90, Math.round(((clientX - rect.left) / rect.width) * 100)));
+        var pctY = Math.max(15, Math.min(95, Math.round(((clientY - rect.top) / rect.height) * 100)));
+        if ($('subPosXInput')) $('subPosXInput').value = String(pctX);
+        if ($('subPosYInput')) $('subPosYInput').value = String(pctY);
+        renderSubtitleLivePreview();
+        saveSubtitleSettings();
       };
       previewCanvas.addEventListener('mousedown', function (e) {
         previewDragging = true;
-        updatePosYFromPointer(e.clientY);
+        updatePosFromPointer(e.clientX, e.clientY);
+      });
+      previewCanvas.addEventListener('dblclick', function () {
+        if ($('subPosXInput')) $('subPosXInput').value = '50';
+        renderSubtitleLivePreview();
+        saveSubtitleSettings();
       });
       window.addEventListener('mousemove', function (e) {
-        if (previewDragging) updatePosYFromPointer(e.clientY);
+        if (previewDragging) updatePosFromPointer(e.clientX, e.clientY);
       });
       window.addEventListener('mouseup', function () {
         previewDragging = false;
@@ -1699,6 +1809,62 @@
       renderSubtitleCues();
       appBridge.showToast('✂️ Đã tách gọn thành ' + tkState.subtitles.length + ' câu phụ đề!', 'success');
     });
+    if ($('subToggleReplaceBtn')) {
+      $('subToggleReplaceBtn').addEventListener('click', function () {
+        if ($('subReplaceBar')) {
+          $('subReplaceBar').classList.toggle('hidden');
+          if (!$('subReplaceBar').classList.contains('hidden') && $('subFindTextInput')) {
+            $('subFindTextInput').focus();
+          }
+        }
+      });
+    }
+    if ($('subApplyReplaceBtn')) {
+      $('subApplyReplaceBtn').addEventListener('click', function () {
+        var findStr = $('subFindTextInput') ? $('subFindTextInput').value : '';
+        var repStr = $('subReplaceTextInput') ? $('subReplaceTextInput').value : '';
+        if (!findStr) {
+          appBridge.showToast('Hãy nhập từ cần tìm trước.', 'error');
+          return;
+        }
+        var hits = 0;
+        tkState.subtitles.forEach(function (c) {
+          if (c.text && c.text.indexOf(findStr) >= 0) {
+            c.text = c.text.split(findStr).join(repStr);
+            hits++;
+          }
+        });
+        renderSubtitleCues();
+        renderSubtitleLivePreview();
+        appBridge.showToast('🔍 Đã thay thế trong ' + hits + ' câu phụ đề!', 'success');
+      });
+    }
+    if ($('subImportSrtBtn')) {
+      $('subImportSrtBtn').addEventListener('click', function () {
+        if (!speechEngine) return;
+        if (appBridge.hasNode && appBridge.pickFileOrFolder) {
+          appBridge.pickFileOrFolder({ mode: 'file', prompt: 'Chọn file phụ đề .SRT cần nhập' }, function (picked) {
+            if (!picked) return;
+            try {
+              var fs = appBridge.nodeRequire('fs');
+              var rawSrt = fs.readFileSync(picked, 'utf8');
+              var segs = speechEngine.parseSrtToSegments(rawSrt, 0);
+              if (!segs.length) {
+                appBridge.showToast('File .SRT không có câu phụ đề hợp lệ.', 'error');
+                return;
+              }
+              tkState.subtitles = segs;
+              tkState.subAutoSyncArmed = false;
+              renderSubtitleCues();
+              renderSubtitleLivePreview();
+              appBridge.showToast('📂 Đã nhập ' + segs.length + ' câu từ file .SRT!', 'success');
+            } catch (err) {
+              appBridge.showToast(err.message || 'Lỗi đọc file .SRT.', 'error');
+            }
+          });
+        }
+      });
+    }
     $('subExportSrtBtn').addEventListener('click', function () {
       if (!tkState.subtitles.length || !speechEngine) {
         appBridge.showToast('Chưa có câu phụ đề nào để xuất .SRT.', 'error');
@@ -1831,6 +1997,7 @@
       if (saved.align && $('subAlignSelect')) $('subAlignSelect').value = saved.align;
       if (saved.fontFamily && $('subFontSelect')) $('subFontSelect').value = saved.fontFamily;
       if (saved.fontSize && $('subFontSizeInput')) $('subFontSizeInput').value = saved.fontSize;
+      if (saved.posX && $('subPosXInput')) $('subPosXInput').value = saved.posX;
       if (saved.posY && $('subPosYInput')) $('subPosYInput').value = saved.posY;
       if (saved.opacityPct && $('subOpacityInput')) $('subOpacityInput').value = saved.opacityPct;
       if (saved.strokeWidth !== undefined && $('subStrokeWidthInput')) $('subStrokeWidthInput').value = saved.strokeWidth;
@@ -1861,8 +2028,15 @@
         $('subShadowSettingsRow').classList.toggle('hidden', !$('subShadowCheck').checked);
       }
       if (typeof saved.bgBox === 'boolean' && $('subBgBoxCheck')) $('subBgBoxCheck').checked = saved.bgBox;
+      if (saved.bgOpacity !== undefined && $('subBgOpacityInput')) $('subBgOpacityInput').value = saved.bgOpacity;
+      if (saved.bgRadius !== undefined && $('subBgRadiusInput')) $('subBgRadiusInput').value = saved.bgRadius;
+      if (saved.bgPad !== undefined && $('subBgPadInput')) $('subBgPadInput').value = saved.bgPad;
+      if ($('subBgSettingsRow') && $('subBgBoxCheck')) {
+        $('subBgSettingsRow').classList.toggle('hidden', !$('subBgBoxCheck').checked);
+      }
       if (typeof saved.fadeIn === 'boolean' && $('subFadeInCheck')) $('subFadeInCheck').checked = saved.fadeIn;
       if (typeof saved.fadeOut === 'boolean' && $('subFadeOutCheck')) $('subFadeOutCheck').checked = saved.fadeOut;
+      if (saved.fadeFrames && $('subFadeFramesInput')) $('subFadeFramesInput').value = saved.fadeFrames;
       if (saved.videoTrack && $('subVideoTrackInput')) $('subVideoTrackInput').value = saved.videoTrack;
       if (saved.outputFormat && $('subOutputFormatSelect')) $('subOutputFormatSelect').value = saved.outputFormat;
       if (saved.mogrtPath && $('subMogrtInput')) $('subMogrtInput').value = saved.mogrtPath;
@@ -1881,6 +2055,7 @@
         align: $('subAlignSelect') ? $('subAlignSelect').value : 'center',
         fontFamily: $('subFontSelect') ? $('subFontSelect').value : 'Helvetica Neue',
         fontSize: Number($('subFontSizeInput').value) || 30,
+        posX: Number($('subPosXInput') && $('subPosXInput').value) || 50,
         posY: Number($('subPosYInput') && $('subPosYInput').value) || 86,
         opacityPct: Number($('subOpacityInput') && $('subOpacityInput').value) || 100,
         strokeWidth: Number($('subStrokeWidthInput') && $('subStrokeWidthInput').value) || 0,
@@ -1897,8 +2072,12 @@
         shadowOpacity: Number($('subShadowOpacityInput') && $('subShadowOpacityInput').value) || 85,
         shadowColor: ($('subShadowColorInput') && $('subShadowColorInput').value) || '#000000',
         bgBox: $('subBgBoxCheck') ? $('subBgBoxCheck').checked : false,
+        bgOpacity: Number($('subBgOpacityInput') && $('subBgOpacityInput').value) || 84,
+        bgRadius: Number($('subBgRadiusInput') && $('subBgRadiusInput').value) || 10,
+        bgPad: Number($('subBgPadInput') && $('subBgPadInput').value) || 20,
         fadeIn: $('subFadeInCheck') ? $('subFadeInCheck').checked : true,
         fadeOut: $('subFadeOutCheck') ? $('subFadeOutCheck').checked : true,
+        fadeFrames: Number($('subFadeFramesInput') && $('subFadeFramesInput').value) || 6,
         videoTrack: Number($('subVideoTrackInput') && $('subVideoTrackInput').value) || 4,
         outputFormat: $('subOutputFormatSelect') ? $('subOutputFormatSelect').value : 'png',
         mogrtPath: $('subMogrtInput').value.trim()
@@ -1989,7 +2168,13 @@
 
       var timeSpan = document.createElement('span');
       timeSpan.className = 'sub-cue-time';
+      timeSpan.title = 'Bấm để nhảy Playhead Premiere tới câu này (' + cue.start.toFixed(2) + 's)';
       timeSpan.textContent = cue.start.toFixed(1) + '→' + cue.end.toFixed(1) + 's';
+      timeSpan.addEventListener('click', function () {
+        if (appBridge && appBridge.isCEP) {
+          appBridge.evalPremiere('dowstreamJumpToTime(' + Number(cue.start) + ')');
+        }
+      });
 
       var durSpan = document.createElement('span');
       durSpan.className = 'sub-cue-dur';
@@ -2108,6 +2293,23 @@
       row.appendChild(posGroup);
       row.appendChild(durGroup);
       row.appendChild(input);
+      if (idx < tkState.subtitles.length - 1) {
+        var mergeBtn = document.createElement('button');
+        mergeBtn.type = 'button';
+        mergeBtn.className = 'mini-btn';
+        mergeBtn.title = 'Gộp câu này với câu kế tiếp bên dưới';
+        mergeBtn.textContent = '🔗';
+        mergeBtn.addEventListener('click', function () {
+          var nxt = tkState.subtitles[idx + 1];
+          if (!nxt) return;
+          cue.end = Math.max(cue.end, nxt.end);
+          cue.text = (String(cue.text || '').trim() + ' ' + String(nxt.text || '').trim()).trim();
+          tkState.subtitles.splice(idx + 1, 1);
+          renderSubtitleCues();
+          renderSubtitleLivePreview();
+        });
+        row.appendChild(mergeBtn);
+      }
       row.appendChild(insBtn);
       row.appendChild(delBtn);
       box.appendChild(row);
@@ -2159,6 +2361,7 @@
           setColors(p.textColor || '#ffffff', p.accentColor || '#000000', p.shadowColor || '#000000');
           if (p.fontFamily && $('subFontSelect')) $('subFontSelect').value = p.fontFamily;
           if (p.fontSize && $('subFontSizeInput')) $('subFontSizeInput').value = p.fontSize;
+          if (p.posX && $('subPosXInput')) $('subPosXInput').value = p.posX;
           if (p.posY && $('subPosYInput')) $('subPosYInput').value = p.posY;
           if (p.opacityPct && $('subOpacityInput')) $('subOpacityInput').value = p.opacityPct;
           if (p.strokeWidth !== undefined && $('subStrokeWidthInput')) $('subStrokeWidthInput').value = p.strokeWidth;
@@ -2173,12 +2376,19 @@
           if (p.shadowOffsetY !== undefined && $('subShadowOffsetInput')) $('subShadowOffsetInput').value = p.shadowOffsetY;
           if (p.shadowOpacity !== undefined && $('subShadowOpacityInput')) $('subShadowOpacityInput').value = p.shadowOpacity;
           if ($('subBgBoxCheck')) $('subBgBoxCheck').checked = Boolean(p.bgBox);
+          if (p.bgOpacity !== undefined && $('subBgOpacityInput')) $('subBgOpacityInput').value = p.bgOpacity;
+          if (p.bgRadius !== undefined && $('subBgRadiusInput')) $('subBgRadiusInput').value = p.bgRadius;
+          if (p.bgPad !== undefined && $('subBgPadInput')) $('subBgPadInput').value = p.bgPad;
           if (typeof p.fadeIn === 'boolean' && $('subFadeInCheck')) $('subFadeInCheck').checked = p.fadeIn;
           if (typeof p.fadeOut === 'boolean' && $('subFadeOutCheck')) $('subFadeOutCheck').checked = p.fadeOut;
+          if (p.fadeFrames && $('subFadeFramesInput')) $('subFadeFramesInput').value = p.fadeFrames;
           if (p.videoTrack && $('subVideoTrackInput')) $('subVideoTrackInput').value = p.videoTrack;
           if (p.outputFormat && $('subOutputFormatSelect')) $('subOutputFormatSelect').value = p.outputFormat;
           if ($('subShadowSettingsRow') && $('subShadowCheck')) {
             $('subShadowSettingsRow').classList.toggle('hidden', !$('subShadowCheck').checked);
+          }
+          if ($('subBgSettingsRow') && $('subBgBoxCheck')) {
+            $('subBgSettingsRow').classList.toggle('hidden', !$('subBgBoxCheck').checked);
           }
           renderSubtitleLivePreview();
           saveSubtitleSettings();
@@ -2216,6 +2426,9 @@
     if ($('subShadowSettingsRow') && $('subShadowCheck')) {
       $('subShadowSettingsRow').classList.toggle('hidden', !$('subShadowCheck').checked);
     }
+    if ($('subBgSettingsRow') && $('subBgBoxCheck')) {
+      $('subBgSettingsRow').classList.toggle('hidden', !$('subBgBoxCheck').checked);
+    }
     renderSubtitleLivePreview();
     saveSubtitleSettings();
   }
@@ -2226,6 +2439,7 @@
       align: $('subAlignSelect') ? $('subAlignSelect').value : 'center',
       fontFamily: ($('subFontSelect') && $('subFontSelect').value) || 'Helvetica Neue',
       fontSize: Number($('subFontSizeInput') && $('subFontSizeInput').value) || 30,
+      posX: Number($('subPosXInput') && $('subPosXInput').value) || 50,
       posY: Number($('subPosYInput') && $('subPosYInput').value) || 86,
       opacityPct: Number($('subOpacityInput') && $('subOpacityInput').value) || 100,
       textColor: ($('subTextColorInput') && $('subTextColorInput').value) || '#ffffff',
@@ -2241,7 +2455,10 @@
       shadowOffsetY: Number($('subShadowOffsetInput') && $('subShadowOffsetInput').value) || 0,
       shadowOpacity: Number($('subShadowOpacityInput') && $('subShadowOpacityInput').value) || 85,
       shadowColor: ($('subShadowColorInput') && $('subShadowColorInput').value) || '#000000',
-      bgBox: $('subBgBoxCheck') ? $('subBgBoxCheck').checked : false
+      bgBox: $('subBgBoxCheck') ? $('subBgBoxCheck').checked : false,
+      bgOpacity: Number($('subBgOpacityInput') && $('subBgOpacityInput').value) || 84,
+      bgRadius: Number($('subBgRadiusInput') && $('subBgRadiusInput').value) || 10,
+      bgPad: Number($('subBgPadInput') && $('subBgPadInput').value) || 20
     };
   }
 
@@ -2254,6 +2471,7 @@
     var opts = styleOpts || {};
     var scale = previewScale || 1;
     var sz = Math.max(12, Math.min(120, Number(opts.fontSize) || 30)) * scale;
+    var posXPct = Math.max(10, Math.min(90, Number(opts.posX) || 50));
     var posYPct = Math.max(15, Math.min(95, Number(opts.posY) || 86));
     var yCenter = (posYPct / 100) * h;
     if (scale !== 1) {
@@ -2296,20 +2514,24 @@
 
     var lineHeight = sz * lhRatio;
     var startY = yCenter - ((lines.length - 1) * lineHeight) / 2;
-    var drawX = align === 'left' ? w * 0.08 : (align === 'right' ? w * 0.92 : w / 2);
+    var defaultX = align === 'left' ? w * 0.08 : (align === 'right' ? w * 0.92 : w / 2);
+    var drawX = Math.abs(posXPct - 50) > 0.5 ? ((posXPct / 100) * w) : defaultX;
 
     if (hasBgBox) {
       var maxW = 0;
       lines.forEach(function (ln) { maxW = Math.max(maxW, ctx.measureText(ln).width); });
-      var pw = maxW + 38 * scale;
+      var padX = Math.max(6, Number(opts.bgPad) !== undefined ? Number(opts.bgPad) : 20) * scale;
+      var bgRad = Math.max(0, Number(opts.bgRadius) !== undefined ? Number(opts.bgRadius) : 10) * scale;
+      var bgAlpha = Math.max(0.1, Math.min(1, (Number(opts.bgOpacity) || 84) / 100));
+      var pw = maxW + padX * 2;
       var ph = lines.length * lineHeight + 16 * scale;
-      var px = align === 'left' ? (drawX - 19 * scale) : (align === 'right' ? (drawX - pw + 19 * scale) : (w / 2 - pw / 2));
+      var px = align === 'left' ? (drawX - padX) : (align === 'right' ? (drawX - pw + padX) : (drawX - pw / 2));
       var py = yCenter - ph / 2;
       ctx.save();
-      ctx.globalAlpha = alpha * 0.84;
+      ctx.globalAlpha = alpha * bgAlpha;
       ctx.fillStyle = accentColor;
       ctx.beginPath();
-      ctx.roundRect ? ctx.roundRect(px, py, pw, ph, 10 * scale) : ctx.rect(px, py, pw, ph);
+      ctx.roundRect ? ctx.roundRect(px, py, pw, ph, bgRad) : ctx.rect(px, py, pw, ph);
       ctx.fill();
       ctx.restore();
     }
@@ -2348,7 +2570,7 @@
       ctx.fillStyle = '#9ca3af';
       ctx.font = '11px -apple-system, sans-serif';
       ctx.textAlign = 'right';
-      ctx.fillText('Y: ' + posYPct + '%', w - 10, 14);
+      ctx.fillText('X: ' + posXPct + '% • Y: ' + posYPct + '%', w - 10, 14);
       ctx.restore();
     }
   }
@@ -2509,6 +2731,7 @@
           demoTransform: tkState.subDemoTransform,
           fadeIn: fadeIn,
           fadeOut: fadeOut,
+          fadeFrames: Number($('subFadeFramesInput') && $('subFadeFramesInput').value) || 6,
           items: items
         })) + ')'
       );
@@ -3005,15 +3228,76 @@
     } catch (_) {}
   }
 
-  function showAudioAiResults(files, outDir) {
+  var audioAiPreviewPlayer = null;
+  var audioAiPreviewActivePath = '';
+
+  function showAudioAiResults(files, outDir, startSec) {
     tkState.audioAiLastOutDir = outDir || '';
     var card = $('audioAiResultsCard');
     var list = $('audioAiResultsList');
     if (!card || !list) return;
     card.style.display = files.length ? 'block' : 'none';
-    list.innerHTML = files.map(function (f) {
-      return '<div>• <code>' + nodePath.basename(f) + '</code></div>';
-    }).join('');
+    list.innerHTML = '';
+
+    files.forEach(function (fp) {
+      var row = document.createElement('div');
+      row.className = 'audio-ai-res-row';
+
+      var nameEl = document.createElement('code');
+      nameEl.style.wordBreak = 'break-all';
+      nameEl.textContent = nodePath ? nodePath.basename(fp) : fp;
+
+      var acts = document.createElement('div');
+      acts.className = 'recent-actions';
+
+      var playBtn = document.createElement('button');
+      playBtn.type = 'button';
+      playBtn.className = 'mini-btn';
+      playBtn.textContent = '▶ Nghe';
+      playBtn.addEventListener('click', function () {
+        if (audioAiPreviewPlayer && audioAiPreviewActivePath === fp && !audioAiPreviewPlayer.paused) {
+          audioAiPreviewPlayer.pause();
+          playBtn.textContent = '▶ Nghe';
+          return;
+        }
+        if (audioAiPreviewPlayer) {
+          try { audioAiPreviewPlayer.pause(); } catch (_) {}
+        }
+        list.querySelectorAll('.audio-ai-play-btn').forEach(function (b) { b.textContent = '▶ Nghe'; });
+        var fileUrl = 'file://' + String(fp).replace(/\\/g, '/');
+        audioAiPreviewPlayer = new Audio(fileUrl);
+        audioAiPreviewActivePath = fp;
+        playBtn.textContent = '⏸ Dừng';
+        audioAiPreviewPlayer.onended = function () { playBtn.textContent = '▶ Nghe'; };
+        audioAiPreviewPlayer.play().catch(function () { playBtn.textContent = '▶ Nghe'; });
+      });
+      playBtn.classList.add('audio-ai-play-btn');
+
+      var tlBtn = document.createElement('button');
+      tlBtn.type = 'button';
+      tlBtn.className = 'mini-btn';
+      tlBtn.title = 'Chèn riêng file này lên Timeline';
+      tlBtn.textContent = '+TL';
+      tlBtn.addEventListener('click', async function () {
+        if (!appBridge.isCEP) return;
+        var baseTrack = Number($('audioAiTargetTrackInput') && $('audioAiTargetTrackInput').value) || 2;
+        var r = await appBridge.evalPremiere(
+          'dowstreamInsertAudioAiTracks(' + JSON.stringify(JSON.stringify({
+            files: [fp],
+            startSec: Number(startSec) || 0,
+            baseTrackNumber: baseTrack,
+            muteOriginalClips: false
+          })) + ')'
+        );
+        if (r && r.ok) appBridge.showToast('📥 Đã chèn lên ' + (r.tracks || []).join(', ') + '!', 'success');
+      });
+
+      acts.appendChild(playBtn);
+      acts.appendChild(tlBtn);
+      row.appendChild(nameEl);
+      row.appendChild(acts);
+      list.appendChild(row);
+    });
   }
 
   async function prepareAudioAiSource(outDir) {
@@ -3190,6 +3474,10 @@
           var cleanWav = nodePath.join(outDir, src.baseName + '_VoiceClean.wav');
           var resWav = twoTrack ? nodePath.join(outDir, src.baseName + '_NoiseResidual.wav') : null;
 
+          var highpassHz = Number($('harmoHighpassSelect') && $('harmoHighpassSelect').value) || 0;
+          var presenceDb = Number($('harmoPresenceInput') && $('harmoPresenceInput').value) || 0;
+          var loudnessMode = ($('harmoLoudnessSelect') && $('harmoLoudnessSelect').value) || 'none';
+
           await audioAiEngine.runHarmoChronoAsync({
             inputWav: src.wavPath,
             outCleanWav: cleanWav,
@@ -3197,6 +3485,9 @@
             modelTier: tier,
             wetRatio: wet,
             warmth: warmth,
+            highpassHz: highpassHz,
+            presenceDb: presenceDb,
+            loudnessMode: loudnessMode,
             ffmpegPath: src.ffmpegPath,
             loadOrtFallback: function () { return loadOrtWebRuntime(st.paths.ortJs); },
             onProgress: function (pct) { btn.textContent = '⏳ Đang lọc HarmoChrono: ' + pct + '%'; }
@@ -3204,7 +3495,7 @@
 
           var outs = [cleanWav];
           if (resWav) outs.push(resWav);
-          showAudioAiResults(outs, outDir);
+          showAudioAiResults(outs, outDir, src.startSec);
           await maybeInsertAudioAiToTimeline(outs, src.startSec);
           updateAudioAiStatusUI();
           appBridge.showToast('✨ Lọc tạp âm HarmoChrono hoàn tất!', 'success');
@@ -3303,7 +3594,7 @@
             outs = [vOut, mOut];
           }
 
-          showAudioAiResults(outs, outDir);
+          showAudioAiResults(outs, outDir, src.startSec);
           await maybeInsertAudioAiToTimeline(outs, src.startSec);
           appBridge.showToast('🎵 Đã tách xong Voice & Nhạc nền!', 'success');
         } catch (err) {
@@ -3354,7 +3645,7 @@
             ffmpegPath: src.ffmpegPath,
             onProgress: function (m) { if ($('speakerSepStatusText')) $('speakerSepStatusText').textContent = m; }
           });
-          showAudioAiResults(outs, outDir);
+          showAudioAiResults(outs, outDir, src.startSec);
           await maybeInsertAudioAiToTimeline(outs, src.startSec);
           appBridge.showToast('🗣️ Đã tách xong ' + outs.length + ' giọng nói riêng!', 'success');
         } catch (err) {

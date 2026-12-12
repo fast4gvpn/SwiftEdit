@@ -50,6 +50,8 @@
     convertFormat: 'wav',
     currentVideo: null,
     lastResultEntry: null,
+    lastResultDismissed: true,
+    jobsQueueDismissed: false,
     selectedLocalPath: '',
     inspectSeq: 0,
     streamPromise: null,
@@ -693,12 +695,13 @@
   function showLastResultCard(entry) {
     if (!entry) return;
     state.lastResultEntry = entry;
+    state.lastResultDismissed = false;
     var fmtClass = String(entry.format || 'wav').toLowerCase().replace(/\s+/g, '-');
     var badge = $('lastResultBadge');
     badge.className = 'fmt-tag ' + fmtClass;
     badge.textContent = entry.format || 'WAV';
     $('lastResultTitle').textContent = entry.fileName || entry.title;
-    $('lastResultCard').classList.remove('hidden');
+    $('lastResultCard').classList.toggle('hidden', state.activeTab === 'toolkit');
   }
 
   /* Concurrent Multi-Task Queue Rendering & Handling */
@@ -709,10 +712,13 @@
       box.classList.add('hidden');
       return;
     }
-    box.classList.remove('hidden');
-
     var runningCount = state.jobs.filter(function (j) { return j.status === 'running'; }).length;
     $('activeJobsCount').textContent = String(runningCount);
+    if ((state.activeTab === 'toolkit' && runningCount === 0) || (state.jobsQueueDismissed && runningCount === 0)) {
+      box.classList.add('hidden');
+      return;
+    }
+    box.classList.remove('hidden');
     list.innerHTML = '';
 
     state.jobs.forEach(function (job) {
@@ -788,6 +794,7 @@
       child: null,
       entry: null
     };
+    state.jobsQueueDismissed = false;
     state.jobs.unshift(job);
     renderJobs();
 
@@ -1108,6 +1115,10 @@
     });
     var panel = $('tab-' + target);
     if (panel) panel.classList.add('active');
+
+    var hideLast = target === 'toolkit' || !state.lastResultEntry || state.lastResultDismissed;
+    if ($('lastResultCard')) $('lastResultCard').classList.toggle('hidden', hideLast);
+    renderJobs();
   }
 
   function receiveExternalArtlistTrack(url, title) {
@@ -1359,12 +1370,7 @@
   function bindEvents() {
     document.querySelectorAll('.tab-btn').forEach(function (btn) {
       btn.addEventListener('click', function () {
-        var target = btn.getAttribute('data-tab');
-        state.activeTab = target;
-        document.querySelectorAll('.tab-btn').forEach(function (b) { b.classList.remove('active'); });
-        document.querySelectorAll('.tab-panel').forEach(function (p) { p.classList.remove('active'); });
-        btn.classList.add('active');
-        $('tab-' + target).classList.add('active');
+        switchTab(btn.getAttribute('data-tab'));
       });
     });
 
@@ -1476,6 +1482,14 @@
         renderJobs();
       }
     });
+    if ($('closeJobsQueueBtn')) {
+      $('closeJobsQueueBtn').addEventListener('click', function () {
+        state.jobs = state.jobs.filter(function (j) { return j.status === 'running'; });
+        state.jobsQueueDismissed = true;
+        renderJobs();
+        if (!state.jobs.length && $('jobsQueueBox')) $('jobsQueueBox').classList.add('hidden');
+      });
+    }
 
     attachFileDragHandler($('lastResultCard'), function () {
       return state.lastResultEntry ? state.lastResultEntry.filePath : '';
@@ -1489,6 +1503,12 @@
     $('lastResultFinderBtn').addEventListener('click', function () {
       if (state.lastResultEntry) revealInFinder(state.lastResultEntry.filePath);
     });
+    if ($('closeLastResultBtn')) {
+      $('closeLastResultBtn').addEventListener('click', function () {
+        state.lastResultDismissed = true;
+        $('lastResultCard').classList.add('hidden');
+      });
+    }
 
     $('recentToggleBtn').addEventListener('click', function () {
       $('settingsPanel').classList.add('hidden');
