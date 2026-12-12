@@ -449,8 +449,8 @@
         <div class="toolkit-pane" id="subtab-color">
           <div class="toolkit-grid">
             <div class="tool-card">
-              <div class="tool-card-title">🎨 Đồng Bộ Màu Theo File Gốc (Source Sync)</div>
-              <p class="hint-text" style="margin:0">Chọn 1 đoạn đã chỉnh Lumetri Color trên Timeline, bấm nút bên dưới để tự copy màu sang toàn bộ các mảnh cắt khác có cùng file video gốc.</p>
+              <div class="tool-card-title">🎨 Đồng Bộ Màu Theo File Gốc (Clip, Nest &amp; Adjustment Layer)</div>
+              <p class="hint-text" style="margin:0">Chọn 1 clip gốc, Nest clip, hoặc 1 miếng Adjustment Layer đã chỉnh màu (kể cả có Curves, Wheels, LUT; tự bỏ qua Meme/Film Burn đè ở dưới), bấm để đồng bộ toàn bộ mảnh cùng nguồn.</p>
               <label class="checkbox-row">
                 <input type="checkbox" id="syncFromPlayheadCheck" />
                 <span>Chỉ đồng bộ các mảnh từ vị trí Playhead về cuối</span>
@@ -1101,6 +1101,7 @@
   <script src="./lib/CSInterface.js"></script>
   <script src="./js/easeCurves.js"></script>
   <script src="./js/app.js"></script>
+  <script src="./js/nativeClipboardBridge.js"></script>
   <script src="./js/toolkitController.js"></script>
 </body>
 </html>

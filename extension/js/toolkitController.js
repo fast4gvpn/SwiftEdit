@@ -13,6 +13,7 @@
   var audioAnalysis = null;
   var speechEngine = null;
   var audioAiEngine = null;
+  var clipboardBridge = null;
   var hotkeyDaemonProc = null;
 
   var tkState = {
@@ -55,6 +56,7 @@
       audioAnalysis = appBridge.nodeRequire(root ? nodePath.join(root, 'js', 'audioAnalysis.js') : './js/audioAnalysis.js');
       speechEngine = appBridge.nodeRequire(root ? nodePath.join(root, 'js', 'speechEngine.js') : './js/speechEngine.js');
       audioAiEngine = appBridge.nodeRequire(root ? nodePath.join(root, 'js', 'audioAiEngine.js') : './js/audioAiEngine.js');
+      clipboardBridge = appBridge.nodeRequire(root ? nodePath.join(root, 'js', 'nativeClipboardBridge.js') : './js/nativeClipboardBridge.js');
     } catch (_) {}
   }
 
@@ -310,7 +312,7 @@
     box.innerHTML = '';
     for (var i = 0; i < tkState.colorSlots.length; i++) {
       var slot = tkState.colorSlots[i];
-      var hasData = Boolean(slot && ((slot.values && slot.values.length) || (slot.instances && slot.instances.length)));
+      var hasData = Boolean(slot && (slot.hasVault || (slot.values && slot.values.length) || (slot.instances && slot.instances.length)));
       var customLabel = (slot && slot.customLabel) ? slot.customLabel : getSlotDefaultName(i);
       var row = document.createElement('div');
       row.className = 'slot-item';
@@ -351,6 +353,16 @@
       actions.appendChild(saveBtn);
       actions.appendChild(applyBtn);
 
+      if (hasData && slot && slot.hasVault && slot.isAL) {
+        var alBtn = document.createElement('button');
+        alBtn.className = 'mini-btn slot-al-btn';
+        alBtn.type = 'button';
+        alBtn.setAttribute('data-slot', String(i));
+        alBtn.title = 'Thả nhanh Adjustment Layer mang sẵn 100% màu Ô này lên trên các clip đang chọn';
+        alBtn.textContent = '+AL';
+        actions.appendChild(alBtn);
+      }
+
       if (hasData) {
         var clearBtn = document.createElement('button');
         clearBtn.className = 'mini-btn slot-clear-btn';
@@ -383,6 +395,8 @@
       tkState.colorSlots[idx] = {
         customLabel: prevCustomLabel || '',
         clipName: 'Clip_Mau_' + (idx + 1),
+        hasVault: true,
+        isAL: true,
         values: [{ idx: 0, name: 'Exposure', val: 0.5 }],
         instances: [[{ idx: 0, name: 'Exposure', val: 0.5 }]]
       };
@@ -391,33 +405,147 @@
       appBridge.showToast('[Giả lập] Đã lưu màu vào Ô ' + (idx + 1), 'success');
       return;
     }
-    var res = await appBridge.evalPremiere('dowstreamCaptureColorSlot()');
-    if (!res || !res.ok) {
-      appBridge.showToast((res && res.error) || 'Không lưu được ô màu.', 'error');
+
+    var prep = await appBridge.evalPremiere('dowstreamVaultEnsureAndPrepareSave(' + idx + ')');
+    if (!prep || !prep.ok) {
+      appBridge.showToast((prep && prep.error) || 'Không lưu được ô màu.', 'error');
       return;
     }
+
+    var vaultSaved = false;
+    if (prep.vaultReady && clipboardBridge) {
+      var copyRes = await clipboardBridge.focusAndCopy();
+      if (copyRes && copyRes.ok) {
+        var sw = await appBridge.evalPremiere('dowstreamVaultSwitchForSave()');
+        if (sw && sw.ok) {
+          var pasteRes = await clipboardBridge.focusAndPaste();
+          await appBridge.evalPremiere('dowstreamVaultFinishSave()');
+          vaultSaved = Boolean(pasteRes && pasteRes.ok);
+        } else {
+          await appBridge.evalPremiere('dowstreamVaultFinishSave()');
+        }
+      } else if (copyRes && copyRes.needsAccessibility) {
+        appBridge.showToast(copyRes.error, 'error');
+      }
+    }
+
     tkState.colorSlots[idx] = {
       customLabel: prevCustomLabel || '',
-      clipName: res.clipName,
-      values: res.values || [],
-      instances: res.instances || (res.values ? [res.values] : [])
+      clipName: prep.clipName,
+      hasVault: vaultSaved,
+      isAL: Boolean(prep.isAL),
+      values: prep.values || [],
+      instances: prep.instances || (prep.values ? [prep.values] : [])
     };
     persistColorSlots();
     renderColorSlots();
-    appBridge.showToast('Đã lưu Lumetri của "' + res.clipName + '" vào Ô ' + (idx + 1), 'success');
+    appBridge.showToast(
+      vaultSaved
+        ? 'Đã lưu 100% màu (Curves, Wheels, LUT) của "' + prep.clipName + '" vào Ô ' + (idx + 1)
+        : 'Đã lưu Lumetri cơ bản của "' + prep.clipName + '" vào Ô ' + (idx + 1),
+      'success'
+    );
   }
 
-  async function applyColorSlot(idx) {
+  async function applyColorSlot(idx, dropAsAL) {
     var slot = tkState.colorSlots[idx];
-    var hasData = Boolean(slot && ((slot.values && slot.values.length) || (slot.instances && slot.instances.length)));
+    var hasData = Boolean(slot && (slot.hasVault || (slot.values && slot.values.length) || (slot.instances && slot.instances.length)));
     if (!hasData) {
       appBridge.showToast('Ô màu ' + (idx + 1) + ' đang trống — hãy bấm Lưu trước.', 'error');
+      return;
+    }
+    if (!appBridge.isCEP) {
+      appBridge.showToast('[Giả lập] Đã ' + (dropAsAL ? 'thả +AL màu' : 'áp màu') + ' Ô ' + (idx + 1), 'success');
+      return;
+    }
+
+    var prep = await appBridge.evalPremiere('dowstreamVaultPrepareApply(' + JSON.stringify(JSON.stringify({ slotIndex: idx, dropAsAL: Boolean(dropAsAL) })) + ')');
+    if (!prep || !prep.ok) {
+      appBridge.showToast((prep && prep.error) || 'Không áp được ô màu.', 'error');
+      return;
+    }
+
+    if (!prep.useScalarFallback && clipboardBridge) {
+      var cpRes = await clipboardBridge.focusAndCopy();
+      if (!cpRes || !cpRes.ok) {
+        await appBridge.evalPremiere('dowstreamVaultSelectTargetsForApply(' + JSON.stringify(JSON.stringify({ dropAsAL: false })) + ')');
+        await appBridge.evalPremiere('dowstreamFinishColorPaste()');
+        if (cpRes && cpRes.needsAccessibility) {
+          appBridge.showToast(cpRes.error, 'error');
+          return;
+        }
+      } else {
+        var selRes = await appBridge.evalPremiere('dowstreamVaultSelectTargetsForApply(' + JSON.stringify(JSON.stringify({ dropAsAL: Boolean(dropAsAL) })) + ')');
+        if (selRes && selRes.ok) {
+          if (dropAsAL) {
+            var pAl = await clipboardBridge.focusAndPaste();
+            await appBridge.evalPremiere('dowstreamVaultFinishDropAL()');
+            if (pAl && pAl.ok) {
+              appBridge.showToast('Đã thả Adjustment Layer màu Ô ' + (idx + 1) + ' lên trên!', 'success');
+              return;
+            }
+          } else {
+            var paRes = await clipboardBridge.focusAndPasteAttributes();
+            var finRes = await appBridge.evalPremiere('dowstreamFinishColorPaste()');
+            if (paRes && paRes.ok && finRes && finRes.ok) {
+              appBridge.showToast('Đã áp 100% màu (Curves, Wheels, LUT) Ô ' + (idx + 1) + ' cho ' + finRes.applied + ' clip!', 'success');
+              return;
+            }
+          }
+        }
+      }
+    }
+
+    if (dropAsAL) {
+      appBridge.showToast('Chưa có mẫu Adjustment Layer trong Vault của Project này — hãy bấm Lưu lại 1 lần.', 'error');
       return;
     }
     var res = await callExtendScript('dowstreamApplyColorSlot', { values: slot.values, instances: slot.instances }, 'Áp Ô Màu ' + (idx + 1));
     if (res.ok && !res.simulated) {
       appBridge.showToast('Đã áp màu Ô ' + (idx + 1) + ' cho ' + res.applied + ' clip.', 'success');
     }
+  }
+
+  async function runSourceColorSync(fromPh) {
+    if (!appBridge.isCEP) {
+      return callExtendScript('dowstreamSyncColorBySource', { fromPlayheadOnly: fromPh }, 'Đồng bộ màu cùng Source');
+    }
+    var prep = await appBridge.evalPremiere('dowstreamPrepareSourceSync(' + JSON.stringify(JSON.stringify({ fromPlayheadOnly: Boolean(fromPh) })) + ')');
+    if (!prep || !prep.ok) {
+      appBridge.showToast((prep && prep.error) || 'Không đồng bộ được màu.', 'error');
+      return prep || { ok: false };
+    }
+
+    if (clipboardBridge) {
+      var cpRes = await clipboardBridge.focusAndCopy();
+      if (cpRes && cpRes.ok) {
+        var selRes = await appBridge.evalPremiere('dowstreamSelectSyncTargets()');
+        if (selRes && selRes.ok) {
+          var paRes = await clipboardBridge.focusAndPasteAttributes();
+          var finRes = await appBridge.evalPremiere('dowstreamFinishColorPaste()');
+          if (paRes && paRes.ok && finRes && finRes.ok) {
+            var modeLabel = prep.mode === 'adjustment_layer' ? 'Adjustment Layer cùng nguồn' : 'mảnh cắt';
+            appBridge.showToast(
+              'Đã đồng bộ 100% màu (Curves, Wheels, LUT) của "' + prep.sourceName + '" cho ' + finRes.applied + ' ' + modeLabel + '!',
+              'success'
+            );
+            return finRes;
+          }
+        }
+      } else {
+        await appBridge.evalPremiere('dowstreamFinishColorPaste()');
+        if (cpRes && cpRes.needsAccessibility) {
+          appBridge.showToast(cpRes.error, 'error');
+          return { ok: false };
+        }
+      }
+    }
+
+    var fallbackRes = await callExtendScript('dowstreamSyncColorBySource', { fromPlayheadOnly: fromPh }, 'Đồng bộ màu cùng Source');
+    if (fallbackRes.ok && !fallbackRes.simulated) {
+      appBridge.showToast('Đã đồng bộ Lumetri của "' + fallbackRes.sourceName + '" cho ' + fallbackRes.synced + ' mảnh cắt!', 'success');
+    }
+    return fallbackRes;
   }
 
   /* 3. Beat Detection & Auto-Ducking */
@@ -1058,9 +1186,7 @@
       if (target === 'zoomIn') return runZoom('in', false);
       if (target === 'zoomOut') return runZoom('out', false);
       if (target === 'syncColor') {
-        var rSync = await callExtendScript('dowstreamSyncColorBySource', { fromPlayheadOnly: false }, 'Đồng bộ màu cùng Source');
-        if (rSync.ok && !rSync.simulated) appBridge.showToast('Đã đồng bộ màu cho ' + rSync.synced + ' mảnh cắt!', 'success');
-        return;
+        return runSourceColorSync(false);
       }
       if (target === 'grid2x2') return runGrid(2, 2);
       if (target === 'verticalBlur') return runVerticalBlur();
@@ -1181,10 +1307,7 @@
     // Color Sync & Slots
     $('syncColorSourceBtn').addEventListener('click', async function () {
       var fromPh = $('syncFromPlayheadCheck').checked;
-      var res = await callExtendScript('dowstreamSyncColorBySource', { fromPlayheadOnly: fromPh }, 'Đồng bộ màu cùng Source');
-      if (res.ok && !res.simulated) {
-        appBridge.showToast('Đã đồng bộ Lumetri của "' + res.sourceName + '" cho ' + res.synced + ' mảnh cắt!', 'success');
-      }
+      await runSourceColorSync(fromPh);
     });
     $('autoLabelSourceBtn').addEventListener('click', async function () {
       var res = await callExtendScript('dowstreamAutoLabelBySource', {}, 'Tô màu Label theo Source');
@@ -1204,7 +1327,9 @@
       var saveBtn = e.target.closest('.slot-save-btn');
       if (saveBtn) return saveColorSlot(Number(saveBtn.getAttribute('data-slot')));
       var applyBtn = e.target.closest('.slot-apply-btn');
-      if (applyBtn) return applyColorSlot(Number(applyBtn.getAttribute('data-slot')));
+      if (applyBtn) return applyColorSlot(Number(applyBtn.getAttribute('data-slot')), false);
+      var alBtn = e.target.closest('.slot-al-btn');
+      if (alBtn) return applyColorSlot(Number(alBtn.getAttribute('data-slot')), true);
       var clearBtn = e.target.closest('.slot-clear-btn');
       if (clearBtn) {
         var clrIdx = Number(clearBtn.getAttribute('data-slot'));

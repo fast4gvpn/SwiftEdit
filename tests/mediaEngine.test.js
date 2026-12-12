@@ -526,3 +526,100 @@ test('host.jsx _etStringify safely escapes binary Lumetri Curve/LUT control byte
     }
   }
 });
+
+test('Color Vault + Nest-aware & Adjustment-Layer-aware Source Sync (ignoring overlays/meme/film burn)', () => {
+  const vm = require('node:vm');
+  const hostCode = fs.readFileSync(path.join(EXTENSION_ROOT, 'jsx', 'host.jsx'), 'utf8');
+  const ctx = { JSON: JSON, Math: Math, RegExp: RegExp, String: String, Number: Number, Boolean: Boolean, Object: Object, Array: Array, Date: Date, Error: Error, app: {} };
+  vm.runInNewContext(hostCode, ctx);
+
+  // Mock video clips: V1 has L7626.MP4, V2 has meme.png, V3 has film_burn.mp4 (Screen blend), V5 has Master AL, V6 has Shot AL
+  const baseClip1 = {
+    name: 'L7626.MP4',
+    start: { seconds: 10, ticks: '100' },
+    end: { seconds: 20, ticks: '200' },
+    projectItem: { nodeId: 'node-7626', name: 'L7626.MP4', isSequence: () => false, getMediaPath: () => '/vid/L7626.MP4' },
+    components: { numItems: 0 }
+  };
+  const memeOverlay = {
+    name: 'meme.png',
+    start: { seconds: 12, ticks: '120' },
+    end: { seconds: 15, ticks: '150' },
+    projectItem: { nodeId: 'node-meme', name: 'meme.png', isSequence: () => false, getMediaPath: () => '/gfx/meme.png' },
+    components: { numItems: 0 }
+  };
+  const filmBurnOverlay = {
+    name: 'film_burn.mp4',
+    start: { seconds: 10, ticks: '100' },
+    end: { seconds: 20, ticks: '200' },
+    projectItem: { nodeId: 'node-burn', name: 'film_burn.mp4', isSequence: () => false, getMediaPath: () => '/fx/film_burn.mp4' },
+    components: {
+      numItems: 1,
+      0: {
+        matchName: 'AE.ADBE Opacity',
+        displayName: 'Opacity',
+        properties: { numItems: 1, 0: { displayName: 'Blend Mode', getValue: () => 4 } }
+      }
+    }
+  };
+  const masterAL = {
+    name: 'Adjustment Layer',
+    start: { seconds: 0, ticks: '0' },
+    end: { seconds: 60, ticks: '600' },
+    isAdjustmentLayer: () => true,
+    projectItem: { nodeId: 'node-al', name: 'Adjustment Layer', isSequence: () => false, getMediaPath: () => '' },
+    components: { numItems: 0 }
+  };
+  const shotAL = {
+    name: 'Adjustment Layer',
+    start: { seconds: 10, ticks: '100' },
+    end: { seconds: 20, ticks: '200' },
+    isAdjustmentLayer: () => true,
+    projectItem: { nodeId: 'node-al', name: 'Adjustment Layer', isSequence: () => false, getMediaPath: () => '' },
+    components: { numItems: 0 }
+  };
+
+  const mockSeq = {
+    videoTracks: {
+      numTracks: 6,
+      0: { clips: { numItems: 1, 0: baseClip1 } },
+      1: { clips: { numItems: 1, 0: memeOverlay } },
+      2: { clips: { numItems: 1, 0: filmBurnOverlay } },
+      3: { clips: { numItems: 0 } },
+      4: { clips: { numItems: 1, 0: masterAL } },
+      5: { clips: { numItems: 1, 0: shotAL } }
+    }
+  };
+
+  assert.equal(ctx._etIsOverlayClip(memeOverlay), true);
+  assert.equal(ctx._etIsOverlayClip(filmBurnOverlay), true);
+  assert.equal(ctx._etIsAdjustmentLayerClip(masterAL), true);
+
+  const foundBase = ctx._etFindDominantVideoUnderClip(mockSeq, shotAL, 5);
+  assert.equal(foundBase, baseClip1, 'Must pick base L7626.MP4 instead of Master AL, meme.png, or Screen film burn');
+
+  // Verify Nest penetration matches raw L7626.MP4
+  const nestedSeq = {
+    sequenceID: 'seq-nest-7626',
+    name: 'Nest_Stabilize_L7626.MP4',
+    projectItem: { nodeId: 'node-nest-seq' },
+    videoTracks: {
+      numTracks: 1,
+      0: { clips: { numItems: 1, 0: baseClip1 } }
+    }
+  };
+  ctx.app = { project: { sequences: { numItems: 1, 0: nestedSeq } } };
+  const nestTrackClip = {
+    name: 'Nest_Stabilize_L7626.MP4',
+    projectItem: { nodeId: 'node-nest-seq', name: 'Nest_Stabilize_L7626.MP4', isSequence: () => true, getMediaPath: () => '' },
+    components: { numItems: 0 }
+  };
+  const srcRaw = ctx._etResolveClipSourceKeys(baseClip1);
+  const srcNest = ctx._etResolveClipSourceKeys(nestTrackClip);
+  assert.equal(ctx._etSourcesMatch(srcRaw, srcNest), true, 'Raw clip and Nest clip containing it must match');
+
+  const bridge = require('../extension/js/nativeClipboardBridge');
+  assert.ok(bridge.buildMacPremiereScript('delay 0.1').includes('Adobe Premiere Pro'));
+  assert.ok(bridge.buildWinSendKeysScript('$wshell.SendKeys("^c")').includes('Premiere'));
+});
+
