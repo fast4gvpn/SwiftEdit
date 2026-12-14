@@ -776,6 +776,57 @@ test('Bin Finder penetrates Nests & cycles, Step Clip skips AL/overlays, Zoom +1
   assert.equal(fillRes.ok, true);
   assert.equal(fillRes.filled, 1);
   assert.equal(autoFilledScale, 50);
+
+  // Verify Restore Clip Video sets mediaType=4 (All) and deletes scratch audio clip spawned by overwriteClip
+  let inMediaType = null;
+  let removedScratchAudio = false;
+  const pItemRestore = {
+    nodeId: 'n-restore',
+    setInPoint: (_t, m) => { inMediaType = m; },
+    setOutPoint: () => {}
+  };
+  const selAudClip = {
+    name: 'L7301.MP4',
+    start: { seconds: 10, ticks: '100' },
+    end: { seconds: 13, ticks: '130' },
+    inPoint: { seconds: 5, ticks: '50' },
+    outPoint: { seconds: 8, ticks: '80' },
+    isSelected: () => true,
+    projectItem: pItemRestore
+  };
+  const scratchAudioClips = [];
+  const restoreSeq = {
+    videoTracks: {
+      numTracks: 1,
+      0: { clips: { numItems: 0 }, overwriteClip: () => {} }
+    },
+    audioTracks: {
+      numTracks: 2,
+      0: { clips: { numItems: 1, 0: selAudClip }, setLocked: () => {}, isLocked: () => false },
+      1: {
+        clips: {
+          get numItems() { return scratchAudioClips.length; },
+          0: null
+        },
+        setLocked: () => {},
+        isLocked: () => false
+      }
+    }
+  };
+  restoreSeq.videoTracks[0].overwriteClip = () => {
+    const spawned = {
+      start: { seconds: 10, ticks: '100' },
+      projectItem: pItemRestore,
+      remove: () => { removedScratchAudio = true; scratchAudioClips.length = 0; }
+    };
+    scratchAudioClips.push(spawned);
+    restoreSeq.audioTracks[1].clips[0] = spawned;
+  };
+  ctx.app.project.activeSequence = restoreSeq;
+  const rVidRes = JSON.parse(ctx.dowstreamRestoreClipVideo(JSON.stringify({ videoTrack: 1 })));
+  assert.equal(rVidRes.ok, true);
+  assert.equal(inMediaType, 4);
+  assert.equal(removedScratchAudio, true);
 });
 
 

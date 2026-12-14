@@ -2747,12 +2747,16 @@ function dowstreamRestoreClipAudio(optionsJson) {
       return _etStringify({ ok: false, error: 'H\u00e3y ch\u1ecdn c\u00e1c clip Video \u0111\u00e3 c\u1eaft tr\u00ean Timeline c\u1ea7n l\u1ea5y l\u1ea1i Audio.' });
     }
 
-    // Lock all video tracks temporarily (Premiere expects 1/0 integer for setLocked)
+    // Lock video tracks that have clips; keep 1 empty video track unlocked as scratch if available so Premiere doesn't spawn V+1, V+2...
     var prevVLocked = [];
+    var scratchVIdx = -1;
     for (var vt = 0; vt < seq.videoTracks.numTracks; vt++) {
       var vTr = seq.videoTracks[vt];
       prevVLocked.push(vTr.isLocked ? (vTr.isLocked() ? 1 : 0) : 0);
-      if (vTr.setLocked) {
+      if (scratchVIdx < 0 && vTr.clips.numItems === 0) {
+        scratchVIdx = vt;
+        if (vTr.setLocked) { try { vTr.setLocked(0); } catch (_lk0) {} }
+      } else if (vTr.setLocked) {
         try { vTr.setLocked(1); } catch (_lk1) {}
       }
     }
@@ -2767,8 +2771,8 @@ function dowstreamRestoreClipAudio(optionsJson) {
         var pItem = vClip.projectItem;
         if (pItem.setInPoint && pItem.setOutPoint) {
           try {
-            pItem.setInPoint(String(vClip.inPoint.ticks), 2);
-            pItem.setOutPoint(String(vClip.outPoint.ticks), 2);
+            pItem.setInPoint(String(vClip.inPoint.ticks), 4);
+            pItem.setOutPoint(String(vClip.outPoint.ticks), 4);
           } catch (_ioErr) {
             try {
               pItem.setInPoint(vClip.inPoint, 2);
@@ -2777,6 +2781,18 @@ function dowstreamRestoreClipAudio(optionsJson) {
           }
         }
         aTrack.overwriteClip(pItem, String(vClip.start.ticks));
+        // Clean up any unwanted video clip spawned onto scratch or new video tracks
+        for (var sv = 0; sv < seq.videoTracks.numTracks; sv++) {
+          if (sv !== scratchVIdx && sv < prevVLocked.length) continue;
+          var svTr = seq.videoTracks[sv];
+          for (var svc = svTr.clips.numItems - 1; svc >= 0; svc--) {
+            var svCl = svTr.clips[svc];
+            if (svCl && svCl.projectItem && svCl.projectItem.nodeId === pItem.nodeId &&
+                Math.abs((Number(svCl.start.seconds) || 0) - (Number(vClip.start.seconds) || 0)) < 0.05) {
+              try { svCl.remove(false, false); } catch (_rmV) {}
+            }
+          }
+        }
         // Ensure exact end match on timeline
         for (var c = 0; c < aTrack.clips.numItems; c++) {
           var aCl = aTrack.clips[c];
@@ -2788,7 +2804,7 @@ function dowstreamRestoreClipAudio(optionsJson) {
         restored++;
       }
     } finally {
-      for (var vt2 = 0; vt2 < seq.videoTracks.numTracks; vt2++) {
+      for (var vt2 = 0; vt2 < prevVLocked.length; vt2++) {
         if (seq.videoTracks[vt2].setLocked) {
           try { seq.videoTracks[vt2].setLocked(prevVLocked[vt2]); } catch (_lk2) {}
         }
@@ -2817,12 +2833,17 @@ function dowstreamRestoreClipVideo(optionsJson) {
       return _etStringify({ ok: false, error: 'H\u00e3y ch\u1ecdn c\u00e1c clip Audio \u0111\u00e3 c\u1eaft tr\u00ean Timeline c\u1ea7n l\u1ea5y l\u1ea1i h\u00ecnh Video.' });
     }
 
-    var unlockedAudioIndices = [];
+    // Lock audio tracks with clips; keep 1 empty audio track unlocked as scratch so Premiere does not spawn A7, A8, A9...
+    var prevALocked = [];
+    var scratchAIdx = -1;
     for (var at = 0; at < seq.audioTracks.numTracks; at++) {
       var aTr = seq.audioTracks[at];
-      var wasLocked = aTr.isLocked ? Boolean(aTr.isLocked()) : false;
-      if (!wasLocked && aTr.setLocked) {
-        try { aTr.setLocked(1); unlockedAudioIndices.push(at); } catch (_lk1) {}
+      prevALocked.push(aTr.isLocked ? (aTr.isLocked() ? 1 : 0) : 0);
+      if (scratchAIdx < 0 && aTr.clips.numItems === 0) {
+        scratchAIdx = at;
+        if (aTr.setLocked) { try { aTr.setLocked(0); } catch (_lk0) {} }
+      } else if (aTr.setLocked) {
+        try { aTr.setLocked(1); } catch (_lk1) {}
       }
     }
 
@@ -2836,8 +2857,8 @@ function dowstreamRestoreClipVideo(optionsJson) {
         var pItem = aClip.projectItem;
         if (pItem.setInPoint && pItem.setOutPoint) {
           try {
-            pItem.setInPoint(String(aClip.inPoint.ticks), 1);
-            pItem.setOutPoint(String(aClip.outPoint.ticks), 1);
+            pItem.setInPoint(String(aClip.inPoint.ticks), 4);
+            pItem.setOutPoint(String(aClip.outPoint.ticks), 4);
           } catch (_ioErr) {
             try {
               pItem.setInPoint(aClip.inPoint, 1);
@@ -2846,6 +2867,18 @@ function dowstreamRestoreClipVideo(optionsJson) {
           }
         }
         vTrack.overwriteClip(pItem, String(aClip.start.ticks));
+        // Clean up any unwanted audio clip spawned onto scratch or newly created audio tracks
+        for (var sa = 0; sa < seq.audioTracks.numTracks; sa++) {
+          if (sa !== scratchAIdx && sa < prevALocked.length) continue;
+          var saTr = seq.audioTracks[sa];
+          for (var sac = saTr.clips.numItems - 1; sac >= 0; sac--) {
+            var saCl = saTr.clips[sac];
+            if (saCl && saCl.projectItem && saCl.projectItem.nodeId === pItem.nodeId &&
+                Math.abs((Number(saCl.start.seconds) || 0) - (Number(aClip.start.seconds) || 0)) < 0.05) {
+              try { saCl.remove(false, false); } catch (_rmA) {}
+            }
+          }
+        }
         for (var c = 0; c < vTrack.clips.numItems; c++) {
           var vCl = vTrack.clips[c];
           if (vCl && String(vCl.start.ticks) === String(aClip.start.ticks)) {
@@ -2856,8 +2889,10 @@ function dowstreamRestoreClipVideo(optionsJson) {
         restored++;
       }
     } finally {
-      for (var at2 = 0; at2 < unlockedAudioIndices.length; at2++) {
-        try { seq.audioTracks[unlockedAudioIndices[at2]].setLocked(0); } catch (_lk2) {}
+      for (var at2 = 0; at2 < prevALocked.length; at2++) {
+        if (seq.audioTracks[at2].setLocked) {
+          try { seq.audioTracks[at2].setLocked(prevALocked[at2]); } catch (_lk2) {}
+        }
       }
     }
 
