@@ -698,6 +698,54 @@ test('Bin Finder penetrates Nests & cycles, Step Clip skips AL/overlays, Zoom +1
   const zRes = JSON.parse(ctx.dowstreamApplyZoom(JSON.stringify({ mode: 'full', direction: 'in', amountPct: 10, keyStyle: 'two' })));
   assert.equal(zRes.ok, true);
   assert.deepEqual(writtenKeys, [55, 65]);
+
+  // Verify Grid Layout always adds Transform BEFORE Crop even when 16:9 clip fits 2x2 cell cleanly
+  const addedEffects = [];
+  const gridClip = {
+    name: 'CellClip',
+    start: { seconds: 0, ticks: '0' },
+    isSelected: () => true,
+    components: {
+      numItems: 1,
+      0: {
+        matchName: 'AE.ADBE Motion',
+        displayName: 'Motion',
+        properties: {
+          numItems: 2,
+          0: { displayName: 'Scale', setValue: () => {}, isTimeVarying: () => false },
+          1: { displayName: 'Position', getValue: () => [0.5, 0.5], setValue: () => {}, isTimeVarying: () => false }
+        }
+      }
+    }
+  };
+  mainSeq.videoTracks[0].clips = { numItems: 1, 0: gridClip };
+  ctx.qe = {
+    project: {
+      getActiveSequence: () => ({
+        getVideoTrackAt: () => ({
+          numItems: 1,
+          getItemAt: () => ({
+            start: { ticks: '0' },
+            numComponents: 1,
+            addVideoEffect: (eff) => {
+              addedEffects.push(eff.name);
+              const idx = gridClip.components.numItems++;
+              gridClip.components[idx] = {
+                matchName: eff.name === 'Transform' ? 'AE.ADBE Geometry2' : 'AE.ADBE Crop',
+                displayName: eff.name,
+                properties: { numItems: 0 }
+              };
+            }
+          })
+        })
+      }),
+      getVideoEffectByName: (name) => ({ name })
+    }
+  };
+  ctx.app.enableQE = () => {};
+  const gRes = JSON.parse(ctx.dowstreamApplyGridLayout(JSON.stringify({ rows: 2, cols: 2, gapPx: 0 })));
+  assert.equal(gRes.ok, true, gRes.error || 'dowstreamApplyGridLayout failed');
+  assert.deepEqual(addedEffects, ['Transform', 'Crop']);
 });
 
 

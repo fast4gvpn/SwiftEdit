@@ -618,18 +618,34 @@ function dowstreamApplyGridLayout(optionsJson) {
       var cropHorizPct = dispW > cellW + 0.5 ? (((dispW - cellW) / 2) / dispW) * 100 : 0;
       var cropVertPct = dispH > cellH + 0.5 ? (((dispH - cellH) / 2) / dispH) * 100 : 0;
 
-      if (cropHorizPct > 0.1 || cropVertPct > 0.1) {
-        var cropComp = _etAddEffectIfMissing(qeSeq, entry, ['AE.ADBE Crop', 'ADBE Crop', 'Crop'], 'Crop', false);
-        if (cropComp) {
-          var pLeft = _etFindProp(cropComp, ['Left']);
-          var pRight = _etFindProp(cropComp, ['Right']);
-          var pTop = _etFindProp(cropComp, ['Top']);
-          var pBottom = _etFindProp(cropComp, ['Bottom']);
-          if (pLeft) pLeft.setValue(cropHorizPct, true);
-          if (pRight) pRight.setValue(cropHorizPct, true);
-          if (pTop) pTop.setValue(cropVertPct, true);
-          if (pBottom) pBottom.setValue(cropVertPct, true);
-        }
+      // Ensure Transform (AE.ADBE Geometry2) is placed ABOVE Crop so user can pan/zoom/stretch inside the fixed cell without breaking the grid
+      var existingTransform = _etFindComponent(clip, ['AE.ADBE Geometry2', 'ADBE Geometry2', 'Transform']);
+      var existingCrop = _etFindComponent(clip, ['AE.ADBE Crop', 'ADBE Crop', 'Crop']);
+      if (!existingTransform && existingCrop && qeSeq) {
+        try {
+          var qItem = _etGetQeTrackItem(qeSeq, false, entry.trackIndex, clip.start.ticks);
+          if (qItem && typeof qItem.numComponents === 'number') {
+            for (var qcIdx = qItem.numComponents - 1; qcIdx >= 0; qcIdx--) {
+              var qComp = qItem.getComponentAt(qcIdx);
+              if (qComp && (qComp.name === 'Crop' || qComp.matchName === 'AE.ADBE Crop') && qComp.remove) {
+                qComp.remove();
+              }
+            }
+          }
+        } catch (_) {}
+      }
+
+      _etAddEffectIfMissing(qeSeq, entry, ['AE.ADBE Geometry2', 'ADBE Geometry2', 'Transform'], 'Transform', false);
+      var cropComp = _etAddEffectIfMissing(qeSeq, entry, ['AE.ADBE Crop', 'ADBE Crop', 'Crop'], 'Crop', false);
+      if (cropComp) {
+        var pLeft = _etFindProp(cropComp, ['Left']);
+        var pRight = _etFindProp(cropComp, ['Right']);
+        var pTop = _etFindProp(cropComp, ['Top']);
+        var pBottom = _etFindProp(cropComp, ['Bottom']);
+        if (pLeft) pLeft.setValue(cropHorizPct, true);
+        if (pRight) pRight.setValue(cropHorizPct, true);
+        if (pTop) pTop.setValue(cropVertPct, true);
+        if (pBottom) pBottom.setValue(cropVertPct, true);
       }
     }
 
