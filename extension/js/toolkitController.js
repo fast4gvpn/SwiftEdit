@@ -1327,17 +1327,19 @@
       var autoFillTimer = null;
       var AUTO_FILL_KEY = 'swiftedit.autoFillFrame.v1';
       try { $('autoFillFrameCheck').checked = localStorage.getItem(AUTO_FILL_KEY) === '1'; } catch (_) {}
+      var runAutoFillPass = async function () {
+        if (autoFillBusy || !appBridge.isCEP) return;
+        autoFillBusy = true;
+        try {
+          await appBridge.evalPremiere('dowstreamFillFrameNow(' + JSON.stringify(JSON.stringify({ autoOnly: true })) + ')');
+        } catch (_) {}
+        autoFillBusy = false;
+      };
       var syncAutoFillLoop = function () {
         if (autoFillTimer) { clearInterval(autoFillTimer); autoFillTimer = null; }
         if ($('autoFillFrameCheck').checked && appBridge.isCEP) {
-          autoFillTimer = setInterval(async function () {
-            if (autoFillBusy) return;
-            autoFillBusy = true;
-            try {
-              await appBridge.evalPremiere('dowstreamFillFrameNow(' + JSON.stringify(JSON.stringify({ autoOnly: true })) + ')');
-            } catch (_) {}
-            autoFillBusy = false;
-          }, 1600);
+          runAutoFillPass();
+          autoFillTimer = setInterval(runAutoFillPass, 1000);
         }
       };
       $('autoFillFrameCheck').addEventListener('change', function () {

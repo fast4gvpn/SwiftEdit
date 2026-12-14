@@ -629,9 +629,14 @@ test('Bin Finder penetrates Nests & cycles, Step Clip skips AL/overlays, Zoom +1
   const ctx = { $: { global: {} }, JSON: JSON, Math: Math, RegExp: RegExp, String: String, Number: Number, Boolean: Boolean, Object: Object, Array: Array, Date: Date, Error: Error, Time: function () { this.seconds = 0; this.ticks = '0'; }, app: {} };
   vm.runInNewContext(hostCode, ctx);
 
-  const binItem = { nodeId: 'n-7283', name: 'L7283.MP4', isSequence: () => false, getMediaPath: () => '/vid/L7283.MP4' };
-  const c1 = { name: 'L7283.MP4 [50%]', start: { seconds: 5, ticks: '50' }, end: { seconds: 10, ticks: '100' }, projectItem: binItem, components: { numItems: 0 }, setSelected: () => {}, isSelected: () => false };
-  const c2 = { name: 'L7283.MP4 [60%]', start: { seconds: 20, ticks: '200' }, end: { seconds: 25, ticks: '250' }, projectItem: binItem, components: { numItems: 0 }, setSelected: () => {}, isSelected: () => false };
+  // Normal clip in Premiere 2026 has numeric Blend Mode = 16 (not 0!), must NOT be treated as overlay
+  const normalOpacity = {
+    numItems: 1,
+    0: { matchName: 'AE.ADBE Opacity', displayName: 'Opacity', properties: { numItems: 1, 0: { displayName: 'Blend Mode', getValue: () => 16 } } }
+  };
+  const binItem = { nodeId: 'n-7283', name: 'L7283.MP4', isSequence: () => false, getMediaPath: () => '/vid/L7283.MP4', getProjectMetadata: () => '<VideoInfo>3840 x 2160</VideoInfo>' };
+  const c1 = { name: 'L7283.MP4 [50%]', start: { seconds: 5, ticks: '50' }, end: { seconds: 10, ticks: '100' }, projectItem: binItem, components: normalOpacity, setSelected: () => {}, isSelected: () => false };
+  const c2 = { name: 'L7283.MP4 [60%]', start: { seconds: 20, ticks: '200' }, end: { seconds: 25, ticks: '250' }, projectItem: binItem, components: normalOpacity, setSelected: () => {}, isSelected: () => false };
   const nestedInner = { name: 'L7283.MP4', start: { seconds: 0, ticks: '0' }, end: { seconds: 4, ticks: '40' }, projectItem: binItem, components: { numItems: 0 } };
   const nestSeq = { sequenceID: 'seq-nest', name: 'Nest_Stabilize_L7283.MP4', projectItem: { nodeId: 'n-nest' }, videoTracks: { numTracks: 1, 0: { clips: { numItems: 1, 0: nestedInner } } } };
   const c3Nest = { name: 'Nest_Stabilize_L7283.MP4', start: { seconds: 35, ticks: '350' }, end: { seconds: 39, ticks: '390' }, projectItem: { nodeId: 'n-nest', name: 'Nest_Stabilize_L7283.MP4', isSequence: () => true, getMediaPath: () => '' }, components: { numItems: 0 }, setSelected: () => {}, isSelected: () => false };
@@ -746,6 +751,31 @@ test('Bin Finder penetrates Nests & cycles, Step Clip skips AL/overlays, Zoom +1
   const gRes = JSON.parse(ctx.dowstreamApplyGridLayout(JSON.stringify({ rows: 2, cols: 2, gapPx: 0 })));
   assert.equal(gRes.ok, true, gRes.error || 'dowstreamApplyGridLayout failed');
   assert.deepEqual(addedEffects, ['Transform', 'Crop']);
+
+  // Verify Auto Fill Frame scales 4K (3840x2160) clip at 100% down to 50% on 1080p sequence
+  let autoFilledScale = 100;
+  const clip4k = {
+    name: 'L7302.MP4',
+    start: { seconds: 10, ticks: '100' },
+    projectItem: binItem,
+    components: {
+      numItems: 2,
+      0: normalOpacity[0],
+      1: {
+        matchName: 'AE.ADBE Motion',
+        displayName: 'Motion',
+        properties: {
+          numItems: 1,
+          0: { displayName: 'Scale', getValue: () => autoFilledScale, setValue: (v) => { autoFilledScale = v; }, isTimeVarying: () => false }
+        }
+      }
+    }
+  };
+  mainSeq.videoTracks[0].clips = { numItems: 1, 0: clip4k };
+  const fillRes = JSON.parse(ctx.dowstreamFillFrameNow(JSON.stringify({ autoOnly: true })));
+  assert.equal(fillRes.ok, true);
+  assert.equal(fillRes.filled, 1);
+  assert.equal(autoFilledScale, 50);
 });
 
 

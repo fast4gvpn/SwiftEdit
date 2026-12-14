@@ -405,13 +405,24 @@ function _etSetPositionSmart(posProp, centerX, centerY, seqW, seqH) {
 
 function _etGetClipResolution(clip, seqW, seqH) {
   try {
-    if (clip && clip.projectItem && clip.projectItem.getProjectMetadata) {
-      var meta = clip.projectItem.getProjectMetadata();
-      var m = String(meta || '').match(/(\d{3,5})\s*x\s*(\d{3,5})/);
-      if (m) {
-        var w = Number(m[1]);
-        var h = Number(m[2]);
-        if (w > 0 && h > 0) return { w: w, h: h };
+    if (clip && clip.projectItem) {
+      var isSeq = false;
+      try { isSeq = Boolean(clip.projectItem.isSequence && clip.projectItem.isSequence()); } catch (_) {}
+      if (isSeq) {
+        var nestSeq = _etFindSequenceByIdOrItem('', clip.projectItem);
+        if (nestSeq && Number(nestSeq.frameSizeHorizontal) > 0 && Number(nestSeq.frameSizeVertical) > 0) {
+          return { w: Number(nestSeq.frameSizeHorizontal), h: Number(nestSeq.frameSizeVertical) };
+        }
+      }
+      if (clip.projectItem.getProjectMetadata) {
+        var meta = String(clip.projectItem.getProjectMetadata() || '');
+        var mInfo = meta.match(/VideoInfo[^>]*>\s*(\d{3,5})\s*x\s*(\d{3,5})/i) ||
+          meta.match(/(\d{3,5})\s*x\s*(\d{3,5})/);
+        if (mInfo) {
+          var w = Number(mInfo[1]);
+          var h = Number(mInfo[2]);
+          if (w > 0 && h > 0) return { w: w, h: h };
+        }
       }
     }
   } catch (_err) {}
@@ -2601,6 +2612,7 @@ function dowstreamFillFrameNow(optionsJson) {
     if (!$.global._dsAutoFilledMap) $.global._dsAutoFilledMap = {};
     var seenMap = $.global._dsAutoFilledMap;
 
+    var normalBlendVal = _etGetSequenceNormalBlendValue(seq);
     var targets = [];
     if (!autoOnly) {
       var sel = _etGetSelectedClips(seq, 'video');
@@ -2614,7 +2626,7 @@ function dowstreamFillFrameNow(optionsJson) {
         for (var c = 0; c < tr.clips.numItems; c++) {
           var cl = tr.clips[c];
           if (!cl || !cl.projectItem) continue;
-          if (_etIsAdjustmentLayerClip(cl) || _etIsOverlayClip(cl)) continue;
+          if (_etIsAdjustmentLayerClip(cl) || _etIsOverlayClip(cl, normalBlendVal)) continue;
           targets.push({ clip: cl, trackIndex: t });
         }
       }
@@ -2864,6 +2876,7 @@ function dowstreamStepTimelineClip(optionsJson) {
     var dir = opts.direction === 'prev' ? 'prev' : 'next';
     var onlyTrack = Number(opts.trackNumber) || 0; // 0 = all video tracks
 
+    var normalBlendVal = _etGetSequenceNormalBlendValue(seq);
     var allClips = [];
     for (var vt = 0; vt < seq.videoTracks.numTracks; vt++) {
       if (onlyTrack > 0 && (vt + 1) !== onlyTrack) continue;
@@ -2871,7 +2884,7 @@ function dowstreamStepTimelineClip(optionsJson) {
       for (var vc = 0; vc < tr.clips.numItems; vc++) {
         var cl = tr.clips[vc];
         if (!cl) continue;
-        if (_etIsAdjustmentLayerClip(cl) || _etIsOverlayClip(cl)) continue;
+        if (_etIsAdjustmentLayerClip(cl) || _etIsOverlayClip(cl, normalBlendVal)) continue;
         allClips.push({
           clip: cl,
           trackIndex: vt,
@@ -3489,17 +3502,52 @@ function _etIsAdjustmentLayerClip(clip) {
   return false;
 }
 
-function _etIsOverlayClip(clip) {
+function _etGetSequenceNormalBlendValue(seq) {
+  if (!seq || !seq.videoTracks) return null;
+  var counts = {};
+  var bestVal = null;
+  var bestCount = 0;
+  for (var t = 0; t < seq.videoTracks.numTracks; t++) {
+    var tr = seq.videoTracks[t];
+    if (!tr || !tr.clips) continue;
+    for (var c = 0; c < tr.clips.numItems; c++) {
+      var cl = tr.clips[c];
+      if (!cl || _etIsAdjustmentLayerClip(cl) || _etIsGraphicOrTextClip(cl)) continue;
+      var opComp = _etFindComponent(cl, ['AE.ADBE Opacity', 'ADBE Opacity', 'Opacity']);
+      if (!opComp || !opComp.properties) continue;
+      var blendProp = _etFindProp(opComp, ['Blend Mode']);
+      if (!blendProp) continue;
+      try {
+        var bv = blendProp.getValue();
+        if (typeof bv === 'number') {
+          var k = String(bv);
+          counts[k] = (counts[k] || 0) + 1;
+          if (counts[k] > bestCount) {
+            bestCount = counts[k];
+            bestVal = bv;
+          }
+        }
+      } catch (_) {}
+    }
+  }
+  return bestVal;
+}
+
+function _etIsOverlayClip(clip, normalBlendVal) {
   if (!clip) return false;
   if (_etIsGraphicOrTextClip(clip)) return true;
+  var nm = String(clip.name || '') + ' ' + _etGetClipMediaPath(clip);
+  if (/(film[\s_-]*burn|light[\s_-]*leak|lens[\s_-]*flare|bokeh|overlay|dust[\s_-]*scratch)/i.test(nm)) {
+    return true;
+  }
   var opComp = _etFindComponent(clip, ['AE.ADBE Opacity', 'ADBE Opacity', 'Opacity']);
   if (opComp && opComp.properties) {
     var blendProp = _etFindProp(opComp, ['Blend Mode']);
     if (blendProp) {
       try {
         var bv = blendProp.getValue();
-        if (typeof bv === 'number' && bv !== 0) return true;
         if (typeof bv === 'string' && bv && !/^normal$/i.test(bv)) return true;
+        if (typeof bv === 'number' && typeof normalBlendVal === 'number' && bv !== normalBlendVal) return true;
       } catch (_) {}
     }
   }
@@ -3654,7 +3702,8 @@ function _etFindDominantVideoUnderClip(seq, alClip, alTrackIndex) {
       if (overlap <= 0.02) continue;
 
       var score = overlap;
-      if (_etIsOverlayClip(cand)) {
+      var normBlend = _etGetSequenceNormalBlendValue(seq);
+      if (_etIsOverlayClip(cand, normBlend)) {
         score = score * 0.05;
       } else {
         score = score + (seq.videoTracks.numTracks - t) * 0.001;
