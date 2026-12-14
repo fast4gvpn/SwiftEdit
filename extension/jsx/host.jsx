@@ -1131,15 +1131,51 @@ function dowstreamDropRegionLayer(optionsJson) {
  * ========================================================================= */
 function _etHasTimeRemapping(clip) {
   try {
-    var trComp = _etFindComponent(clip, ['AE.ADBE TimeRemapping', 'ADBE TimeRemapping', 'Time Remapping']);
-    if (!trComp) return false;
-    var spProp = _etFindProp(trComp, ['Speed', 'AE.ADBE TimeRemapping_Speed']);
-    if (!spProp) return false;
-    if (spProp.isTimeVarying && spProp.isTimeVarying()) {
-      return true;
+    if (!clip) return false;
+    // 1. Timeline duration vs media In/Out duration mismatch (catches Time Remapping even when Premiere hides keyframes)
+    var tlDur = (Number(clip.end && clip.end.seconds) || 0) - (Number(clip.start && clip.start.seconds) || 0);
+    var inSec = Number(clip.inPoint && clip.inPoint.seconds);
+    var outSec = Number(clip.outPoint && clip.outPoint.seconds);
+    if (!isNaN(inSec) && !isNaN(outSec) && outSec > inSec && tlDur > 0.05) {
+      var mediaDur = outSec - inSec;
+      var sp = clip.getSpeed ? Number(clip.getSpeed()) : 1;
+      var expectedTlDur = (sp > 0 && !isNaN(sp)) ? (mediaDur / sp) : mediaDur;
+      if (Math.abs(tlDur - expectedTlDur) > 0.08) return true;
     }
-    var val = Number(spProp.getValue());
-    if (isFinite(val) && Math.abs(val - 100) > 0.5) return true;
+
+    // 2. Inspect Time Remapping component properties, keys, and multi-point Speed sampling
+    var trComp = _etFindComponent(clip, ['AE.ADBE TimeRemapping', 'ADBE TimeRemapping', 'Time Remapping']);
+    if (!trComp || !trComp.properties) return false;
+    for (var p = 0; p < trComp.properties.numItems; p++) {
+      var prop = trComp.properties[p];
+      if (!prop) continue;
+      if (prop.isTimeVarying && prop.isTimeVarying()) return true;
+      if (prop.getKeys) {
+        var keys = prop.getKeys();
+        if (keys && keys.length > 0) return true;
+      }
+      var dn = String(prop.displayName || '');
+      if (/speed/i.test(dn)) {
+        try {
+          var v0 = Number(prop.getValue());
+          if (isFinite(v0) && Math.abs(v0 - 100) > 0.5 && Math.abs(v0 - 1) > 0.01) return true;
+        } catch (_) {}
+        if (prop.getValueAtTime && !isNaN(inSec) && !isNaN(outSec) && outSec > inSec) {
+          var firstVal = null;
+          for (var s = 0; s <= 4; s++) {
+            var sampleT = _etMakeTime(inSec + (outSec - inSec) * (s / 4));
+            try {
+              var sv = Number(prop.getValueAtTime(sampleT));
+              if (isFinite(sv)) {
+                if (firstVal === null) firstVal = sv;
+                if (Math.abs(sv - firstVal) > 0.5) return true;
+                if (Math.abs(sv - 100) > 0.5 && Math.abs(sv - 1) > 0.01) return true;
+              }
+            } catch (_) {}
+          }
+        }
+      }
+    }
   } catch (_trErr) {}
   return false;
 }
@@ -2911,7 +2947,15 @@ function dowstreamStepTimelineClip(optionsJson) {
     var dir = opts.direction === 'prev' ? 'prev' : 'next';
     var onlyTrack = Number(opts.trackNumber) || 0; // 0 = all video tracks
 
-    var normalBlendVal = _etGetSequenceNormalBlendValue(seq);
+    // Fast scan: avoid traversing components of every clip on the timeline (eliminates 1s+ lag)
+    if (!$.global._dsNormBlendCache) $.global._dsNormBlendCache = {};
+    var seqKey = String(seq.sequenceID || 'seq');
+    var normalBlendVal = (typeof $.global._dsNormBlendCache[seqKey] === 'number') ? $.global._dsNormBlendCache[seqKey] : null;
+    if (normalBlendVal === null) {
+      normalBlendVal = _etGetSequenceNormalBlendValue(seq);
+      if (typeof normalBlendVal === 'number') $.global._dsNormBlendCache[seqKey] = normalBlendVal;
+    }
+
     var allClips = [];
     for (var vt = 0; vt < seq.videoTracks.numTracks; vt++) {
       if (onlyTrack > 0 && (vt + 1) !== onlyTrack) continue;
@@ -2919,7 +2963,14 @@ function dowstreamStepTimelineClip(optionsJson) {
       for (var vc = 0; vc < tr.clips.numItems; vc++) {
         var cl = tr.clips[vc];
         if (!cl) continue;
-        if (_etIsAdjustmentLayerClip(cl) || _etIsOverlayClip(cl, normalBlendVal)) continue;
+        var pName = String((cl.projectItem && cl.projectItem.name) || cl.name || '');
+        if (/adjustment\s*layer/i.test(pName)) continue;
+        if (typeof cl.isAdjustmentLayer === 'function') {
+          try { if (cl.isAdjustmentLayer()) continue; } catch (_) {}
+        }
+        var mp = _etGetClipMediaPath(cl);
+        if (mp && /\.(png|jpe?g|webp|gif|psd|ai|svg|tif|tiff)$/i.test(mp)) continue;
+        if (/(film[\s_-]*burn|light[\s_-]*leak|lens[\s_-]*flare|bokeh|overlay|dust[\s_-]*scratch)/i.test(pName + ' ' + mp)) continue;
         allClips.push({
           clip: cl,
           trackIndex: vt,
@@ -2958,13 +3009,21 @@ function dowstreamStepTimelineClip(optionsJson) {
 
     var targetIdx = 0;
     if (curIdx >= 0) {
-      targetIdx = dir === 'next'
-        ? Math.min(allClips.length - 1, curIdx + 1)
-        : Math.max(0, curIdx - 1);
+      if (dir === 'next') {
+        targetIdx = Math.min(allClips.length - 1, curIdx + 1);
+        while (targetIdx < allClips.length - 1 && (_etIsAdjustmentLayerClip(allClips[targetIdx].clip) || _etIsOverlayClip(allClips[targetIdx].clip, normalBlendVal))) {
+          targetIdx++;
+        }
+      } else {
+        targetIdx = Math.max(0, curIdx - 1);
+        while (targetIdx > 0 && (_etIsAdjustmentLayerClip(allClips[targetIdx].clip) || _etIsOverlayClip(allClips[targetIdx].clip, normalBlendVal))) {
+          targetIdx--;
+        }
+      }
     } else if (dir === 'next') {
       targetIdx = 0;
       for (var n = 0; n < allClips.length; n++) {
-        if (allClips[n].startSec > phSec + 0.02) {
+        if (allClips[n].startSec > phSec + 0.02 && !_etIsAdjustmentLayerClip(allClips[n].clip) && !_etIsOverlayClip(allClips[n].clip, normalBlendVal)) {
           targetIdx = n;
           break;
         }
@@ -2972,25 +3031,21 @@ function dowstreamStepTimelineClip(optionsJson) {
     } else {
       targetIdx = allClips.length - 1;
       for (var p = allClips.length - 1; p >= 0; p--) {
-        if (allClips[p].startSec < phSec - 0.02) {
+        if (allClips[p].startSec < phSec - 0.02 && !_etIsAdjustmentLayerClip(allClips[p].clip) && !_etIsOverlayClip(allClips[p].clip, normalBlendVal)) {
           targetIdx = p;
           break;
         }
       }
     }
 
-    // Deselect all video/audio clips cleanly, then select target clip
-    for (var dv = 0; dv < seq.videoTracks.numTracks; dv++) {
-      var vTr2 = seq.videoTracks[dv];
-      for (var dvc = 0; dvc < vTr2.clips.numItems; dvc++) {
-        if (vTr2.clips[dvc].setSelected) vTr2.clips[dvc].setSelected(false, false);
-      }
+    // Deselect ONLY currently selected clips (instead of iterating all 300+ clips)
+    var prevSelV = _etGetSelectedClips(seq, 'video');
+    for (var sv = 0; sv < prevSelV.length; sv++) {
+      if (prevSelV[sv].clip.setSelected) prevSelV[sv].clip.setSelected(false, false);
     }
-    for (var da = 0; da < seq.audioTracks.numTracks; da++) {
-      var aTr2 = seq.audioTracks[da];
-      for (var dac = 0; dac < aTr2.clips.numItems; dac++) {
-        if (aTr2.clips[dac].setSelected) aTr2.clips[dac].setSelected(false, false);
-      }
+    var prevSelA = _etGetSelectedClips(seq, 'audio');
+    for (var sa = 0; sa < prevSelA.length; sa++) {
+      if (prevSelA[sa].clip.setSelected) prevSelA[sa].clip.setSelected(false, false);
     }
 
     var picked = allClips[targetIdx];

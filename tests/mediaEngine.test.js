@@ -827,6 +827,62 @@ test('Bin Finder penetrates Nests & cycles, Step Clip skips AL/overlays, Zoom +1
   assert.equal(rVidRes.ok, true);
   assert.equal(inMediaType, 4);
   assert.equal(removedScratchAudio, true);
+
+  // Verify _etHasTimeRemapping detects speed-ramped clip even when isTimeVarying()=false & getValue()=100
+  const trMismatchClip = {
+    start: { seconds: 0 },
+    end: { seconds: 4.0 },
+    inPoint: { seconds: 0 },
+    outPoint: { seconds: 2.5 },
+    getSpeed: () => 1,
+    components: { numItems: 0 }
+  };
+  assert.equal(ctx._etHasTimeRemapping(trMismatchClip), true, 'Must detect Time Remapping via timeline/media duration mismatch');
+
+  const trMidSampleClip = {
+    start: { seconds: 0 },
+    end: { seconds: 2.5 },
+    inPoint: { seconds: 0 },
+    outPoint: { seconds: 2.5 },
+    getSpeed: () => 1,
+    components: {
+      numItems: 1,
+      0: {
+        matchName: 'AE.ADBE TimeRemapping',
+        displayName: 'Time Remapping',
+        properties: {
+          numItems: 1,
+          0: {
+            displayName: 'Speed',
+            isTimeVarying: () => false,
+            getValue: () => 100,
+            getValueAtTime: (t) => (t.seconds > 1.0 && t.seconds < 2.0 ? 55 : 100)
+          }
+        }
+      }
+    }
+  };
+  assert.equal(ctx._etHasTimeRemapping(trMidSampleClip), true, 'Must detect Time Remapping via mid-clip Speed=55% sample');
+
+  const normalSpeedClip = {
+    start: { seconds: 0 },
+    end: { seconds: 2.5 },
+    inPoint: { seconds: 0 },
+    outPoint: { seconds: 2.5 },
+    getSpeed: () => 1,
+    components: {
+      numItems: 1,
+      0: {
+        matchName: 'AE.ADBE TimeRemapping',
+        displayName: 'Time Remapping',
+        properties: {
+          numItems: 1,
+          0: { displayName: 'Speed', isTimeVarying: () => false, getValue: () => 100, getValueAtTime: () => 100 }
+        }
+      }
+    }
+  };
+  assert.equal(ctx._etHasTimeRemapping(normalSpeedClip), false);
 });
 
 
