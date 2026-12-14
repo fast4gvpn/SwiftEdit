@@ -262,7 +262,7 @@
                 </label>
               </div>
               <div class="tool-row">
-                <label class="mini-field"><span>Biên độ %</span><input type="number" id="zoomPctInput" class="text-input small" value="15" min="2" max="150" /></label>
+                <label class="mini-field"><span>Biên độ (+%)</span><input type="number" id="zoomPctInput" class="text-input small" value="10" min="1" max="150" /></label>
                 <label class="mini-field"><span>Xoay (°)</span><input type="number" id="zoomRotInput" class="text-input small" value="0" step="0.5" min="-45" max="45" /></label>
               </div>
               <div class="tool-row">
@@ -329,7 +329,12 @@
               <div class="action-row">
                 <button class="secondary-btn small flex-1" id="scanFrameIssuesBtn" type="button" title="Quét clip bị hụt khung viền đen hoặc 4K chưa Fit">📐 Soi Hụt Khung</button>
                 <button class="accent-btn small flex-1" id="fixFrameIssuesBtn" type="button">✨ Tự Sửa Khung</button>
+                <button class="primary-btn small" id="fillFrameNowBtn" type="button" title="Fill đầy khung hình cho clip đang chọn (hoặc toàn Timeline nếu chưa chọn)">🖼️ Fill Frame</button>
               </div>
+              <label class="checkbox-row" style="margin-top:2px">
+                <input type="checkbox" id="autoFillFrameCheck" />
+                <span>Tự động Fill Frame khi kéo clip mới vào Timeline</span>
+              </label>
               <div class="action-row">
                 <button class="secondary-btn small" id="stepPrevClipBtn" type="button" title="Chọn & nhảy tới clip trước đó">◀ Clip Trước</button>
                 <button class="secondary-btn small" id="stepNextClipBtn" type="button" title="Chọn & nhảy tới clip kế tiếp">Clip Sau ▶</button>
@@ -945,6 +950,7 @@
                   <option value="tool:zoomOut">🔎 Zoom Out mượt</option>
                   <option value="tool:syncColor">🎨 Đồng bộ màu mọi mảnh cùng Source</option>
                   <option value="tool:grid2x2">⊞ Chia khung 2x2 cân đều</option>
+                  <option value="tool:fillFrame">🖼️ Fill Frame đầy khung (Clip đang chọn)</option>
                   <option value="tool:verticalBlur">🌫️ Blur nền 2 bên (video dọc)</option>
                   <option value="tool:dropBlurRegion">+ Thả vùng Blur nhanh</option>
                   <option value="tool:closeGaps">🧲 Dồn khít khoảng trống Timeline</option>

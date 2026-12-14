@@ -125,7 +125,7 @@
     var opts = {
       mode: $('zoomModeSelect').value,
       direction: direction,
-      amountPct: Number($('zoomPctInput').value) || 15,
+      amountPct: Number($('zoomPctInput').value) || 10,
       durationSec: Number($('zoomDurInput').value) || 2.5,
       rotateDeg: Number($('zoomRotInput').value) || 0,
       keyStyle: $('zoomKeyStyleSelect').value || 'two',
@@ -203,11 +203,17 @@
       box.innerHTML = '<div class="hint-text">Clip "' + res.itemName + '" chưa được kéo vào Sequence hiện tại.</div>';
       return;
     }
-    appBridge.showToast('Tìm thấy ' + res.matches.length + ' vị trí của "' + res.itemName + '" — đã nhảy tới vị trí đầu!', 'success');
-    res.matches.forEach(function (m) {
+    var jumpedIdx = Number(res.jumpedIndex) || 0;
+    var jumpedRow = res.matches[jumpedIdx] || res.matches[0];
+    appBridge.showToast(
+      'Tìm thấy ' + res.matches.length + ' vị trí của "' + res.itemName + '" — đang ở ' + (jumpedIdx + 1) + '/' + res.matches.length + ' (' + jumpedRow.track + ' @ ' + jumpedRow.startSec + 's)!',
+      'success'
+    );
+    res.matches.forEach(function (m, mIdx) {
       var row = document.createElement('div');
       row.className = 'audit-row';
-      row.innerHTML = '<span>[' + m.track + '] ' + m.name + '</span><span>' + m.startSec + 's → ' + m.endSec + 's</span>';
+      if (mIdx === jumpedIdx) row.style.borderColor = '#4fa8ff';
+      row.innerHTML = '<span>#' + (mIdx + 1) + ' [' + m.track + '] ' + m.name + '</span><span>' + m.startSec + 's → ' + m.endSec + 's</span>';
       row.addEventListener('click', function () {
         appBridge.evalPremiere('dowstreamJumpToTime(' + Number(m.startSec) + ')');
       });
@@ -1189,6 +1195,11 @@
         return runSourceColorSync(false);
       }
       if (target === 'grid2x2') return runGrid(2, 2);
+      if (target === 'fillFrame') {
+        var rFill = await callExtendScript('dowstreamFillFrameNow', { autoOnly: false }, 'Fill Frame đầy khung');
+        if (rFill.ok && !rFill.simulated) appBridge.showToast('🖼️ Đã Fill Frame cho ' + rFill.filled + ' clip!', 'success');
+        return;
+      }
       if (target === 'verticalBlur') return runVerticalBlur();
       if (target === 'dropBlurRegion') return runDropRegion('blur');
       if (target === 'closeGaps') {
@@ -1303,6 +1314,41 @@
         appBridge.showToast('Đã thả "' + res.name + '" ngay tại Playhead!', 'success');
       }
     });
+    if ($('fillFrameNowBtn')) {
+      $('fillFrameNowBtn').addEventListener('click', async function () {
+        var res = await callExtendScript('dowstreamFillFrameNow', { autoOnly: false }, 'Fill Frame đầy khung');
+        if (res.ok && !res.simulated) {
+          appBridge.showToast('🖼️ Đã Fill Frame đầy khung cho ' + res.filled + ' clip!', 'success');
+        }
+      });
+    }
+    if ($('autoFillFrameCheck')) {
+      var autoFillBusy = false;
+      var autoFillTimer = null;
+      var AUTO_FILL_KEY = 'swiftedit.autoFillFrame.v1';
+      try { $('autoFillFrameCheck').checked = localStorage.getItem(AUTO_FILL_KEY) === '1'; } catch (_) {}
+      var syncAutoFillLoop = function () {
+        if (autoFillTimer) { clearInterval(autoFillTimer); autoFillTimer = null; }
+        if ($('autoFillFrameCheck').checked && appBridge.isCEP) {
+          autoFillTimer = setInterval(async function () {
+            if (autoFillBusy) return;
+            autoFillBusy = true;
+            try {
+              await appBridge.evalPremiere('dowstreamFillFrameNow(' + JSON.stringify(JSON.stringify({ autoOnly: true })) + ')');
+            } catch (_) {}
+            autoFillBusy = false;
+          }, 1600);
+        }
+      };
+      $('autoFillFrameCheck').addEventListener('change', function () {
+        try { localStorage.setItem(AUTO_FILL_KEY, $('autoFillFrameCheck').checked ? '1' : '0'); } catch (_) {}
+        syncAutoFillLoop();
+        if ($('autoFillFrameCheck').checked) {
+          appBridge.showToast('🖼️ Đã bật Tự động Fill Frame cho clip mới kéo vào Timeline!', 'success');
+        }
+      });
+      syncAutoFillLoop();
+    }
 
     // Color Sync & Slots
     $('syncColorSourceBtn').addEventListener('click', async function () {

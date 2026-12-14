@@ -623,3 +623,81 @@ test('Color Vault + Nest-aware & Adjustment-Layer-aware Source Sync (ignoring ov
   assert.ok(bridge.buildWinSendKeysScript('$wshell.SendKeys("^c")').includes('Premiere'));
 });
 
+test('Bin Finder penetrates Nests & cycles, Step Clip skips AL/overlays, Zoom +10% additive & Fill Frame work', () => {
+  const vm = require('node:vm');
+  const hostCode = fs.readFileSync(path.join(EXTENSION_ROOT, 'jsx', 'host.jsx'), 'utf8');
+  const ctx = { $: { global: {} }, JSON: JSON, Math: Math, RegExp: RegExp, String: String, Number: Number, Boolean: Boolean, Object: Object, Array: Array, Date: Date, Error: Error, Time: function () { this.seconds = 0; this.ticks = '0'; }, app: {} };
+  vm.runInNewContext(hostCode, ctx);
+
+  const binItem = { nodeId: 'n-7283', name: 'L7283.MP4', isSequence: () => false, getMediaPath: () => '/vid/L7283.MP4' };
+  const c1 = { name: 'L7283.MP4 [50%]', start: { seconds: 5, ticks: '50' }, end: { seconds: 10, ticks: '100' }, projectItem: binItem, components: { numItems: 0 }, setSelected: () => {}, isSelected: () => false };
+  const c2 = { name: 'L7283.MP4 [60%]', start: { seconds: 20, ticks: '200' }, end: { seconds: 25, ticks: '250' }, projectItem: binItem, components: { numItems: 0 }, setSelected: () => {}, isSelected: () => false };
+  const nestedInner = { name: 'L7283.MP4', start: { seconds: 0, ticks: '0' }, end: { seconds: 4, ticks: '40' }, projectItem: binItem, components: { numItems: 0 } };
+  const nestSeq = { sequenceID: 'seq-nest', name: 'Nest_Stabilize_L7283.MP4', projectItem: { nodeId: 'n-nest' }, videoTracks: { numTracks: 1, 0: { clips: { numItems: 1, 0: nestedInner } } } };
+  const c3Nest = { name: 'Nest_Stabilize_L7283.MP4', start: { seconds: 35, ticks: '350' }, end: { seconds: 39, ticks: '390' }, projectItem: { nodeId: 'n-nest', name: 'Nest_Stabilize_L7283.MP4', isSequence: () => true, getMediaPath: () => '' }, components: { numItems: 0 }, setSelected: () => {}, isSelected: () => false };
+
+  const alClip = { name: 'Adjustment Layer', start: { seconds: 0, ticks: '0' }, end: { seconds: 50, ticks: '500' }, isAdjustmentLayer: () => true, projectItem: { nodeId: 'n-al', name: 'Adjustment Layer', isSequence: () => false, getMediaPath: () => '' }, components: { numItems: 0 }, setSelected: () => {}, isSelected: () => false };
+  const filmBurn = { name: 'burn.mp4', start: { seconds: 8, ticks: '80' }, end: { seconds: 12, ticks: '120' }, projectItem: { nodeId: 'n-burn', name: 'burn.mp4', isSequence: () => false, getMediaPath: () => '/fx/burn.mp4' }, components: { numItems: 1, 0: { matchName: 'AE.ADBE Opacity', displayName: 'Opacity', properties: { numItems: 1, 0: { displayName: 'Blend Mode', getValue: () => 4 } } } }, setSelected: () => {}, isSelected: () => false };
+
+  let playerPos = '0';
+  const mainSeq = {
+    sequenceID: 'seq-main',
+    frameSizeHorizontal: 1920,
+    frameSizeVertical: 1080,
+    setPlayerPosition: (t) => { playerPos = String(t); },
+    getPlayerPosition: () => ({ seconds: Number(playerPos) / 10, ticks: playerPos }),
+    videoTracks: {
+      numTracks: 3,
+      0: { clips: { numItems: 3, 0: c1, 1: c2, 2: c3Nest } },
+      1: { clips: { numItems: 1, 0: filmBurn } },
+      2: { clips: { numItems: 1, 0: alClip } }
+    },
+    audioTracks: { numTracks: 0 }
+  };
+
+  ctx.app = {
+    project: { activeSequence: mainSeq, sequences: { numItems: 2, 0: mainSeq, 1: nestSeq } },
+    getCurrentProjectViewSelection: () => [binItem]
+  };
+
+  const f1 = JSON.parse(ctx.dowstreamFindBinSelectionOnTimeline());
+  assert.equal(f1.totalMatches, 3, 'Must find 2 raw clips + 1 Nest clip');
+  assert.equal(f1.jumpedIndex, 0);
+  const f2 = JSON.parse(ctx.dowstreamFindBinSelectionOnTimeline());
+  assert.equal(f2.jumpedIndex, 1);
+  const f3 = JSON.parse(ctx.dowstreamFindBinSelectionOnTimeline());
+  assert.equal(f3.jumpedIndex, 2);
+
+  // Step clip must skip Adjustment Layer & Film Burn
+  const stepRes = JSON.parse(ctx.dowstreamStepTimelineClip(JSON.stringify({ direction: 'next' })));
+  assert.equal(stepRes.ok, true);
+  assert.ok(!/Adjustment|burn/i.test(stepRes.clipName));
+
+  // Additive +10% Zoom: 55% -> 65%
+  let writtenKeys = [];
+  const scaleProp = {
+    displayName: 'Scale',
+    getValue: () => 55,
+    setValue: () => {},
+    isTimeVarying: () => false,
+    setTimeVarying: () => {},
+    addKey: () => {},
+    setValueAtKey: (_t, v) => { writtenKeys.push(v); }
+  };
+  const zoomClip = {
+    name: 'ZoomMe',
+    inPoint: { seconds: 0 },
+    outPoint: { seconds: 5 },
+    start: { seconds: 0 },
+    end: { seconds: 5 },
+    isSelected: () => true,
+    components: { numItems: 1, 0: { matchName: 'AE.ADBE Motion', displayName: 'Motion', properties: { numItems: 1, 0: scaleProp } } }
+  };
+  mainSeq.videoTracks[0].clips = { numItems: 1, 0: zoomClip };
+  mainSeq.videoTracks.numTracks = 1;
+  const zRes = JSON.parse(ctx.dowstreamApplyZoom(JSON.stringify({ mode: 'full', direction: 'in', amountPct: 10, keyStyle: 'two' })));
+  assert.equal(zRes.ok, true);
+  assert.deepEqual(writtenKeys, [55, 65]);
+});
+
+

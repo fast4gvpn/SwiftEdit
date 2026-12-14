@@ -440,7 +440,7 @@ function dowstreamApplyZoom(optionsJson) {
     var mode = opts.mode || 'full'; // full | start | end | static
     var direction = opts.direction || 'in'; // in | out
     var amountPct = Number(opts.amountPct);
-    if (!isFinite(amountPct)) amountPct = 15;
+    if (!isFinite(amountPct)) amountPct = 10;
     var durSec = Math.max(0.2, Number(opts.durationSec) || 2.0);
     var rotateDeg = Number(opts.rotateDeg) || 0;
     var doReset = Boolean(opts.reset);
@@ -478,10 +478,10 @@ function dowstreamApplyZoom(optionsJson) {
 
       _etClearAllKeys(scaleProp);
       var baseScale = Number(scaleProp.getValue()) || 100;
-      var targetScale = baseScale * (1 + amountPct / 100);
+      var targetScale = baseScale + amountPct;
 
       if (mode === 'static') {
-        scaleProp.setValue(direction === 'out' ? baseScale / (1 + amountPct / 100) : targetScale, true);
+        scaleProp.setValue(direction === 'out' ? Math.max(5, baseScale - amountPct) : targetScale, true);
         if (rotProp && rotateDeg !== 0) {
           _etClearAllKeys(rotProp);
           rotProp.setValue(rotateDeg, true);
@@ -2076,8 +2076,15 @@ function dowstreamFindBinSelectionOnTimeline() {
     }
 
     var targetItem = selItems[0];
-    var targetNodeId = targetItem.nodeId || '';
-    var targetPath = targetItem.getMediaPath ? targetItem.getMediaPath() : '';
+    var targetNodeId = String(targetItem.nodeId || '');
+    var targetPath = targetItem.getMediaPath ? String(targetItem.getMediaPath() || '') : '';
+    var targetNorm = _etNormalizeSourceBaseName(targetPath || targetItem.name);
+    var targetSrc = {
+      nodeIds: targetNodeId ? [targetNodeId] : [],
+      paths: targetPath ? [targetPath.toLowerCase()] : [],
+      normNames: targetNorm ? [targetNorm] : [],
+      isNest: Boolean(targetItem.isSequence && targetItem.isSequence())
+    };
     var matches = [];
 
     for (var vt = 0; vt < seq.videoTracks.numTracks; vt++) {
@@ -2085,14 +2092,18 @@ function dowstreamFindBinSelectionOnTimeline() {
       for (var vc = 0; vc < vTr.clips.numItems; vc++) {
         var vClip = vTr.clips[vc];
         if (!vClip || !vClip.projectItem) continue;
-        var vMatch = (targetNodeId && vClip.projectItem.nodeId === targetNodeId) ||
-          (targetPath && vClip.projectItem.getMediaPath && vClip.projectItem.getMediaPath() === targetPath);
-        if (vMatch) {
+        if (_etIsAdjustmentLayerClip(vClip)) continue;
+        var vSrc = _etResolveClipSourceKeys(vClip);
+        if (_etSourcesMatch(targetSrc, vSrc)) {
           matches.push({
-            name: vClip.name,
+            kind: 'video',
+            trackIndex: vt,
+            clipRef: vClip,
+            name: vClip.name + (vSrc.isNest ? ' (Nest)' : ''),
             track: 'V' + (vt + 1),
             startSec: Number(Number(vClip.start.seconds).toFixed(2)),
-            endSec: Number(Number(vClip.end.seconds).toFixed(2))
+            endSec: Number(Number(vClip.end.seconds).toFixed(2)),
+            startTicks: String(vClip.start.ticks)
           });
         }
       }
@@ -2103,25 +2114,74 @@ function dowstreamFindBinSelectionOnTimeline() {
       for (var ac = 0; ac < aTr.clips.numItems; ac++) {
         var aClip = aTr.clips[ac];
         if (!aClip || !aClip.projectItem) continue;
-        var aMatch = (targetNodeId && aClip.projectItem.nodeId === targetNodeId) ||
-          (targetPath && aClip.projectItem.getMediaPath && aClip.projectItem.getMediaPath() === targetPath);
+        var aNode = String(aClip.projectItem.nodeId || '');
+        var aPath = aClip.projectItem.getMediaPath ? String(aClip.projectItem.getMediaPath() || '').toLowerCase() : '';
+        var aMatch = (targetNodeId && aNode === targetNodeId) ||
+          (targetPath && aPath && aPath === targetPath.toLowerCase());
         if (aMatch) {
-          matches.push({
-            name: aClip.name,
-            track: 'A' + (at + 1),
-            startSec: Number(Number(aClip.start.seconds).toFixed(2)),
-            endSec: Number(Number(aClip.end.seconds).toFixed(2))
-          });
+          var aStart = Number(Number(aClip.start.seconds).toFixed(2));
+          var dupVideo = false;
+          for (var m = 0; m < matches.length; m++) {
+            if (Math.abs(matches[m].startSec - aStart) < 0.05) {
+              dupVideo = true;
+              break;
+            }
+          }
+          if (!dupVideo) {
+            matches.push({
+              kind: 'audio',
+              trackIndex: at,
+              clipRef: aClip,
+              name: aClip.name,
+              track: 'A' + (at + 1),
+              startSec: aStart,
+              endSec: Number(Number(aClip.end.seconds).toFixed(2)),
+              startTicks: String(aClip.start.ticks)
+            });
+          }
         }
       }
     }
 
+    matches.sort(function (a, b) {
+      if (Math.abs(a.startSec - b.startSec) > 0.01) return a.startSec - b.startSec;
+      return a.trackIndex - b.trackIndex;
+    });
+
+    var jumpedIndex = 0;
     if (matches.length > 0) {
-      var firstTicks = String(Math.round(matches[0].startSec * _ET_TICKS_PER_SEC));
-      seq.setPlayerPosition(firstTicks);
+      var cacheKey = String(seq.sequenceID || '') + '::' + (targetNodeId || targetPath || targetItem.name);
+      var prev = $.global._dsBinFindState;
+      if (prev && prev.key === cacheKey) {
+        jumpedIndex = (prev.index + 1) % matches.length;
+      } else {
+        jumpedIndex = 0;
+      }
+      $.global._dsBinFindState = { key: cacheKey, index: jumpedIndex };
+
+      var chosen = matches[jumpedIndex];
+      seq.setPlayerPosition(chosen.startTicks);
+      _etDeselectAllClips(seq);
+      try { chosen.clipRef.setSelected(true, true); } catch (_) {}
     }
 
-    return _etStringify({ ok: true, itemName: targetItem.name, matches: matches });
+    var outMatches = [];
+    for (var om = 0; om < matches.length; om++) {
+      outMatches.push({
+        name: matches[om].name,
+        track: matches[om].track,
+        startSec: matches[om].startSec,
+        endSec: matches[om].endSec
+      });
+    }
+
+    return _etStringify({
+      ok: true,
+      itemName: targetItem.name,
+      matches: outMatches,
+      jumpedIndex: jumpedIndex,
+      totalMatches: outMatches.length
+    });
   } catch (e) {
     return _etStringify({ ok: false, error: String(e) });
   }
@@ -2512,6 +2572,70 @@ function dowstreamFixFrameIssues() {
   }
 }
 
+function dowstreamFillFrameNow(optionsJson) {
+  try {
+    var seq = app.project && app.project.activeSequence;
+    if (!seq) return _etStringify({ ok: false, error: 'Ch\u01b0a m\u1edf Sequence.' });
+
+    var opts = _etParseJson(optionsJson);
+    var autoOnly = Boolean(opts.autoOnly);
+    var seqW = Number(seq.frameSizeHorizontal) || 1920;
+    var seqH = Number(seq.frameSizeVertical) || 1080;
+    var seqId = String(seq.sequenceID || 'seq');
+    if (!$.global._dsAutoFilledMap) $.global._dsAutoFilledMap = {};
+    var seenMap = $.global._dsAutoFilledMap;
+
+    var targets = [];
+    if (!autoOnly) {
+      var sel = _etGetSelectedClips(seq, 'video');
+      for (var s = 0; s < sel.length; s++) {
+        if (!_etIsAdjustmentLayerClip(sel[s].clip)) targets.push(sel[s]);
+      }
+    }
+    if (!targets.length) {
+      for (var t = 0; t < seq.videoTracks.numTracks; t++) {
+        var tr = seq.videoTracks[t];
+        for (var c = 0; c < tr.clips.numItems; c++) {
+          var cl = tr.clips[c];
+          if (!cl || !cl.projectItem) continue;
+          if (_etIsAdjustmentLayerClip(cl) || _etIsOverlayClip(cl)) continue;
+          targets.push({ clip: cl, trackIndex: t });
+        }
+      }
+    }
+
+    var filled = 0;
+    for (var i = 0; i < targets.length; i++) {
+      var entry = targets[i];
+      var clip = entry.clip;
+      var clipKey = seqId + '::' + entry.trackIndex + '::' + String(clip.start.ticks) + '::' + String((clip.projectItem && clip.projectItem.nodeId) || clip.name);
+      if (autoOnly) {
+        if (seenMap[clipKey]) continue;
+        seenMap[clipKey] = true;
+      }
+
+      var motion = _etFindComponent(clip, ['AE.ADBE Motion', 'ADBE Motion', 'Motion']);
+      if (!motion) continue;
+      var scaleProp = _etFindProp(motion, ['Scale']);
+      if (!scaleProp) continue;
+      if (scaleProp.isTimeVarying && scaleProp.isTimeVarying()) continue;
+
+      var curScale = Number(scaleProp.getValue()) || 100;
+      if (autoOnly && Math.abs(curScale - 100) > 0.5) continue;
+
+      var res = _etGetClipResolution(clip, seqW, seqH);
+      var fillScale = Math.max(seqW / res.w, seqH / res.h) * 100;
+      if (Math.abs(fillScale - curScale) > 0.5) {
+        scaleProp.setValue(Number(fillScale.toFixed(2)), true);
+        filled++;
+      }
+    }
+    return _etStringify({ ok: true, filled: filled });
+  } catch (e) {
+    return _etStringify({ ok: false, error: String(e) });
+  }
+}
+
 function dowstreamGetTrackClipsMedia(trackNumber) {
   try {
     var seq = app.project && app.project.activeSequence;
@@ -2731,6 +2855,7 @@ function dowstreamStepTimelineClip(optionsJson) {
       for (var vc = 0; vc < tr.clips.numItems; vc++) {
         var cl = tr.clips[vc];
         if (!cl) continue;
+        if (_etIsAdjustmentLayerClip(cl) || _etIsOverlayClip(cl)) continue;
         allClips.push({
           clip: cl,
           trackIndex: vt,
