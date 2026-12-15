@@ -1120,6 +1120,13 @@ html, body {
   align-items: start;
 }
 
+.toolkit-col {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+
 @media (min-width: 720px) {
   .toolkit-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));

@@ -4143,6 +4143,63 @@
     updateAudioAiStatusUI();
   }
 
+  function initToolkitMasonryColumns() {
+    var grids = Array.prototype.slice.call(document.querySelectorAll('#tab-toolkit .toolkit-grid'));
+    if (!grids.length) return;
+
+    var getColCount = function (grid) {
+      var layout = document.body.getAttribute('data-layout') || 'auto';
+      var w = window.innerWidth || 900;
+      if (w < 720 || layout === '1x1') return 1;
+      if (grid.classList.contains('subtitles-grid') && layout === 'auto') return 1;
+      if (layout === '1x3' && w >= 980) return 3;
+      return 2;
+    };
+
+    var relayoutAll = function () {
+      grids.forEach(function (grid) {
+        if (!grid._dsOrigCards) {
+          grid._dsOrigCards = Array.prototype.slice.call(grid.children).filter(function (el) {
+            return el.classList && el.classList.contains('tool-card');
+          });
+        }
+        var cards = grid._dsOrigCards;
+        if (cards.length <= 1) return;
+        var numCols = Math.min(cards.length, getColCount(grid));
+        if (grid._dsCurCols === numCols) return;
+        grid._dsCurCols = numCols;
+
+        // Clear old column wrappers without destroying cards
+        while (grid.firstChild) grid.removeChild(grid.firstChild);
+        if (numCols <= 1) {
+          cards.forEach(function (c) { grid.appendChild(c); });
+          return;
+        }
+        var cols = [];
+        for (var i = 0; i < numCols; i++) {
+          var colEl = document.createElement('div');
+          colEl.className = 'toolkit-col';
+          grid.appendChild(colEl);
+          cols.push(colEl);
+        }
+        cards.forEach(function (c, idx) {
+          cols[idx % numCols].appendChild(c);
+        });
+      });
+    };
+
+    relayoutAll();
+    var resizeTimer = null;
+    window.addEventListener('resize', function () {
+      clearTimeout(resizeTimer);
+      resizeTimer = setTimeout(relayoutAll, 80);
+    });
+    if (typeof MutationObserver !== 'undefined') {
+      var obs = new MutationObserver(function () { relayoutAll(); });
+      obs.observe(document.body, { attributes: true, attributeFilter: ['data-layout'] });
+    }
+  }
+
   function initCollapsibleToolCards() {
     var STORAGE_KEY = 'swiftedit.collapsedCards.v1';
     var savedMap = {};
@@ -4225,6 +4282,7 @@
     try { initAudioAiTab(); } catch (e) { console.error(e); }
     try { initHotkeyActionPicker(); } catch (e) { console.error(e); }
     try { initCollapsibleToolCards(); } catch (e) { console.error(e); }
+    try { initToolkitMasonryColumns(); } catch (e) { console.error(e); }
     try { startNativeHotkeyDaemon(); } catch (e) { console.error(e); }
   });
 })();
