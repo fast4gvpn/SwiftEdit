@@ -17,13 +17,27 @@
   var engine = null;
   var nodeLoadError = '';
 
+  function normalizeCepFsPath(rawPath) {
+    var p = String(rawPath || '').trim();
+    if (!p) return '';
+    if (/^file:\/\//i.test(p)) {
+      p = p.replace(/^file:\/\//i, '');
+      try { p = decodeURIComponent(p); } catch (_) {}
+    }
+    // Adobe CEP on Windows returns "/C:/Users/..." -> strip leading slash before Windows drive letter
+    if (/^[\/\\]+([A-Za-z]:[\/\\])/.test(p)) {
+      p = p.replace(/^[\/\\]+/, '');
+    }
+    return nodePath ? nodePath.normalize(p) : p;
+  }
+
   function getExtensionRoot() {
     if (isCEP) {
       var extPath = csInterface.getSystemPath(SystemPath.EXTENSION);
-      if (extPath) return extPath;
+      if (extPath) return normalizeCepFsPath(extPath);
     }
     if (typeof __dirname === 'string' && __dirname) {
-      return nodePath ? nodePath.resolve(__dirname) : __dirname;
+      return normalizeCepFsPath(nodePath ? nodePath.resolve(__dirname) : __dirname);
     }
     return '';
   }
@@ -1260,7 +1274,7 @@
   async function selectLocalFile(filePath) {
     if (!filePath) return;
     state.selectedLocalPath = filePath;
-    var name = filePath.split('/').pop();
+    var name = filePath.split(/[\\\/]/).pop();
     var ext = name.includes('.') ? name.split('.').pop().toUpperCase() : 'FILE';
     $('localFileExt').textContent = ext;
     $('localFileName').textContent = name;
