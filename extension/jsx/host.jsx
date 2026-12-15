@@ -1204,10 +1204,84 @@ function dowstreamDropRegionLayer(optionsJson) {
 /* =========================================================================
  * 5. SMART STABILIZE (AUTO-NEST SLOW-MO), AUDIT, CLOSE GAPS & EFFECTS
  * ========================================================================= */
-function _etHasTimeRemapping(clip) {
+function _etExtractTimeRemapFromFcpXml(xmlStr, clipName, clipStartSec) {
+  if (!xmlStr) return false;
+  var safeName = String(clipName || '').replace(/^\s+|\s+$/g, '');
+  // Estimate sequence timebase from XML (<timebase>25</timebase> etc.)
+  var tbMatch = xmlStr.match(/<timebase>\s*(\d+)\s*<\/timebase>/i);
+  var fps = tbMatch ? Math.max(1, Number(tbMatch[1])) : 25;
+  var targetStartFrame = Math.round((Number(clipStartSec) || 0) * fps);
+
+  var reClip = /<clipitem\b[^>]*>[\s\S]*?<\/clipitem>/gi;
+  var m;
+  while ((m = reClip.exec(xmlStr)) !== null) {
+    var block = m[0];
+    var nameM = block.match(/<name>([^<]*)<\/name>/i);
+    var startM = block.match(/<start>(-?\d+)<\/start>/i);
+    var bName = nameM ? String(nameM[1]) : '';
+    var bStart = startM ? Number(startM[1]) : -999999;
+
+    var startClose = bStart >= 0 && Math.abs(bStart - targetStartFrame) <= Math.max(3, Math.round(fps * 0.25));
+    var nameClose = safeName && bName && (bName === safeName || bName.indexOf(safeName) === 0 || safeName.indexOf(bName) === 0);
+    if (bStart >= 0) {
+      if (!startClose) continue;
+    } else if (!nameClose) {
+      continue;
+    }
+    if (startClose || nameClose) {
+      // Check if this clipitem has an active Time Remap filter
+      var trFilter = block.match(/<filter>[\s\S]*?<effectid>\s*timeremap\s*<\/effectid>[\s\S]*?<\/filter>/i);
+      if (trFilter) {
+        var fStr = trFilter[0];
+        if (/<parameterid>\s*variablespeed\s*<\/parameterid>[\s\S]*?<value>\s*TRUE\s*<\/value>/i.test(fStr)) {
+          return true;
+        }
+        if (/<keyframe>/i.test(fStr)) {
+          return true;
+        }
+        var spdM = fStr.match(/<parameterid>\s*speed\s*<\/parameterid>[\s\S]*?<value>\s*([0-9.+-]+)\s*<\/value>/i);
+        if (spdM) {
+          var spdVal = Number(spdM[1]);
+          if (isFinite(spdVal) && Math.abs(spdVal - 100) > 0.5) return true;
+        }
+      }
+      // Also catch standard speed filter in FCP XML
+      var revM = block.match(/<parameterid>\s*reverse\s*<\/parameterid>[\s\S]*?<value>\s*TRUE\s*<\/value>/i);
+      if (revM) return true;
+    }
+  }
+  return false;
+}
+
+function _etDetectTimeRemapViaXml(seq, clip) {
+  try {
+    if (!seq || !clip || !seq.exportAsFinalCutProXML || typeof Folder === 'undefined' || typeof File === 'undefined') {
+      return false;
+    }
+    var tmpPath = Folder.temp.fsName + '/swiftedit_tr_' + (new Date().getTime()) + '.xml';
+    seq.exportAsFinalCutProXML(tmpPath);
+    var f = new File(tmpPath);
+    if (!f.exists) return false;
+    var xmlStr = '';
+    try {
+      f.encoding = 'UTF-8';
+      if (f.open('r')) {
+        xmlStr = f.read();
+        f.close();
+      }
+    } finally {
+      try { f.remove(); } catch (_) {}
+    }
+    return _etExtractTimeRemapFromFcpXml(xmlStr, clip.name, clip.start && clip.start.seconds);
+  } catch (_) {
+    return false;
+  }
+}
+
+function _etHasTimeRemapping(clip, seq) {
   try {
     if (!clip) return false;
-    // 1. Timeline duration vs media In/Out duration mismatch (catches Time Remapping even when Premiere hides keyframes)
+    // 1. Timeline duration vs media In/Out duration mismatch
     var tlDur = (Number(clip.end && clip.end.seconds) || 0) - (Number(clip.start && clip.start.seconds) || 0);
     var inSec = Number(clip.inPoint && clip.inPoint.seconds);
     var outSec = Number(clip.outPoint && clip.outPoint.seconds);
@@ -1215,42 +1289,47 @@ function _etHasTimeRemapping(clip) {
       var mediaDur = outSec - inSec;
       var sp = clip.getSpeed ? Number(clip.getSpeed()) : 1;
       var expectedTlDur = (sp > 0 && !isNaN(sp)) ? (mediaDur / sp) : mediaDur;
-      if (Math.abs(tlDur - expectedTlDur) > 0.08) return true;
+      if (Math.abs(tlDur - expectedTlDur) > 0.04) return true;
     }
 
-    // 2. Inspect Time Remapping component properties, keys, and multi-point Speed sampling
-    var trComp = _etFindComponent(clip, ['AE.ADBE TimeRemapping', 'ADBE TimeRemapping', 'Time Remapping']);
-    if (!trComp || !trComp.properties) return false;
-    for (var p = 0; p < trComp.properties.numItems; p++) {
-      var prop = trComp.properties[p];
-      if (!prop) continue;
-      if (prop.isTimeVarying && prop.isTimeVarying()) return true;
-      if (prop.getKeys) {
-        var keys = prop.getKeys();
-        if (keys && keys.length > 0) return true;
-      }
-      var dn = String(prop.displayName || '');
-      if (/speed/i.test(dn)) {
-        try {
-          var v0 = Number(prop.getValue());
-          if (isFinite(v0) && Math.abs(v0 - 100) > 0.5 && Math.abs(v0 - 1) > 0.01) return true;
-        } catch (_) {}
-        if (prop.getValueAtTime && !isNaN(inSec) && !isNaN(outSec) && outSec > inSec) {
-          var firstVal = null;
-          for (var s = 0; s <= 4; s++) {
-            var sampleT = _etMakeTime(inSec + (outSec - inSec) * (s / 4));
-            try {
-              var sv = Number(prop.getValueAtTime(sampleT));
-              if (isFinite(sv)) {
-                if (firstVal === null) firstVal = sv;
-                if (Math.abs(sv - firstVal) > 0.5) return true;
-                if (Math.abs(sv - 100) > 0.5 && Math.abs(sv - 1) > 0.01) return true;
-              }
-            } catch (_) {}
+    // 2. Inspect Time Remapping component properties if exposed
+    var trComp = _etFindComponent(clip, ['AE.ADBE TimeRemapping', 'AE.ADBE Time Remapping', 'ADBE TimeRemapping', 'ADBE Time Remapping', 'Time Remapping']);
+    if (trComp && trComp.properties) {
+      for (var p = 0; p < trComp.properties.numItems; p++) {
+        var prop = trComp.properties[p];
+        if (!prop) continue;
+        if (prop.isTimeVarying && prop.isTimeVarying()) return true;
+        if (prop.getKeys) {
+          var keys = prop.getKeys();
+          if (keys && keys.length > 0) return true;
+        }
+        var dn = String(prop.displayName || '');
+        if (/speed/i.test(dn)) {
+          try {
+            var v0 = Number(prop.getValue());
+            if (isFinite(v0) && Math.abs(v0 - 100) > 0.5 && Math.abs(v0 - 1) > 0.01) return true;
+          } catch (_) {}
+          if (prop.getValueAtTime && !isNaN(inSec) && !isNaN(outSec) && outSec > inSec) {
+            var firstVal = null;
+            for (var s = 0; s <= 4; s++) {
+              var sampleT = _etMakeTime(inSec + (outSec - inSec) * (s / 4));
+              try {
+                var sv = Number(prop.getValueAtTime(sampleT));
+                if (isFinite(sv)) {
+                  if (firstVal === null) firstVal = sv;
+                  if (Math.abs(sv - firstVal) > 0.5) return true;
+                  if (Math.abs(sv - 100) > 0.5 && Math.abs(sv - 1) > 0.01) return true;
+                }
+              } catch (_) {}
+            }
           }
         }
       }
     }
+
+    // 3. Authoritative fallback: Premiere DOM hides Time Remapping from clip.components,
+    //    so export FCP XML and inspect <effectid>timeremap</effectid> directly!
+    if (seq && _etDetectTimeRemapViaXml(seq, clip)) return true;
   } catch (_trErr) {}
   return false;
 }
@@ -1262,6 +1341,7 @@ function dowstreamSmartStabilize(optionsJson) {
 
     var opts = _etParseJson(optionsJson);
     var smoothness = Math.max(1, Math.min(100, Number(opts.smoothness) || 50));
+    var forceNest = Boolean(opts.forceNest);
     var selected = _etGetSelectedClips(seq, 'video');
     if (!selected.length) {
       return _etStringify({ ok: false, error: 'H\u00e3y ch\u1ecdn c\u00e1c clip c\u1ea7n ch\u1ed1ng rung tr\u00ean Timeline.' });
@@ -1277,11 +1357,12 @@ function dowstreamSmartStabilize(optionsJson) {
       var clip = entry.clip;
       var speed = clip.getSpeed ? Number(clip.getSpeed()) : 1;
       var reversed = clip.isSpeedReversed ? Boolean(clip.isSpeedReversed()) : false;
-      var hasTimeRemap = _etHasTimeRemapping(clip);
+      var isAlreadyNest = Boolean(clip.projectItem && clip.projectItem.isSequence && clip.projectItem.isSequence());
+      var hasTimeRemap = (!isAlreadyNest && !forceNest && Math.abs(speed - 1) <= 0.01 && !reversed) ? _etHasTimeRemapping(clip, seq) : false;
       var targetEntry = entry;
 
-      // Auto-Nest ONLY the selected video clip if speed != 100%, reversed, or Time Remapping active
-      if (Math.abs(speed - 1) > 0.01 || reversed || hasTimeRemap) {
+      // Auto-Nest ONLY the selected video clip if speed != 100%, reversed, Time Remapping active, or Force Nest checked
+      if (!isAlreadyNest && (forceNest || Math.abs(speed - 1) > 0.01 || reversed || hasTimeRemap)) {
         var cStart = clip.start;
         var cEnd = clip.end;
 

@@ -1071,6 +1071,20 @@ test('v2.2.0 Color Vault multi-track + openSequence + Pro Editing Utilities', ()
   const szRes = JSON.parse(ctx.dowstreamApplyZoom(JSON.stringify({ mode: 'full', direction: 'out', amountPct: 10, keyStyle: 'two' })));
   assert.equal(szRes.ok, true);
   assert.deepEqual(slowKeyTimes, [24.1, 27.1], 'Slow-mo 83% keyframes must use speed-scaled time (20/0.83=24.10 .. +3.0=27.10)');
+
+  // 7. Verify FCP XML Time Remapping parser distinguishes speed-ramped clip at 54s from normal clip of same name at 10s
+  const sampleXml = `
+    <xmeml><sequence><rate><timebase>25</timebase></rate><media><video><track>
+      <clipitem><name>L7785.MP4</name><start>250</start><end>350</end></clipitem>
+      <clipitem><name>L7785.MP4</name><start>1350</start><end>1450</end>
+        <filter><effect><effectid>timeremap</effectid>
+          <parameter><parameterid>variablespeed</parameterid><value>TRUE</value></parameter>
+          <parameter><parameterid>speed</parameterid><value>65</value></parameter>
+        </effect></filter>
+      </clipitem>
+    </track></video></media></sequence></xmeml>`;
+  assert.equal(ctx._etExtractTimeRemapFromFcpXml(sampleXml, 'L7785.MP4', 10.0), false, 'Normal clip at 10s must not trigger Time Remap');
+  assert.equal(ctx._etExtractTimeRemapFromFcpXml(sampleXml, 'L7785.MP4', 54.0), true, 'Time-remapped clip at 54s must trigger Auto-Nest');
 });
 
 

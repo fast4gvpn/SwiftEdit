@@ -224,10 +224,11 @@
 
   async function runSmartStabilize() {
     var sm = Number($('warpSmoothInput').value) || 50;
-    var res = await callExtendScript('dowstreamSmartStabilize', { smoothness: sm }, 'Chống rung thông minh (Smooth ' + sm + '%)');
+    var forceNest = Boolean($('warpForceNestCheck') && $('warpForceNestCheck').checked);
+    var res = await callExtendScript('dowstreamSmartStabilize', { smoothness: sm, forceNest: forceNest }, 'Chống rung thông minh (Smooth ' + sm + '%)');
     if (res.ok && !res.simulated) {
       appBridge.showToast(
-        'Đã gắn chống rung (' + sm + '%): ' + res.directCount + ' clip thường, tự động Nest ' + res.nestedCount + ' clip Slow-mo.',
+        'Đã gắn chống rung (' + sm + '%): ' + res.directCount + ' clip thường, tự động Nest ' + res.nestedCount + ' clip Slow-mo/TimeRemap.',
         'success'
       );
     }
@@ -824,7 +825,8 @@
 
   async function runStabilizeAndNext() {
     var sm = Number($('warpSmoothInput').value) || 50;
-    var res = await callExtendScript('dowstreamSmartStabilize', { smoothness: sm }, 'Chống rung & nhảy tiếp');
+    var forceNest = Boolean($('warpForceNestCheck') && $('warpForceNestCheck').checked);
+    var res = await callExtendScript('dowstreamSmartStabilize', { smoothness: sm, forceNest: forceNest }, 'Chống rung & nhảy tiếp');
     if (res.ok && !res.simulated) {
       var stepRes = await appBridge.evalPremiere('dowstreamStepTimelineClip(' + JSON.stringify(JSON.stringify({ direction: 'next' })) + ')');
       if (stepRes && stepRes.ok) {
@@ -1515,6 +1517,13 @@
 
     // Stabilize, Audit, Bin Finder, Gaps, Adj
     $('smartStabilizeBtn').addEventListener('click', runSmartStabilize);
+    if ($('warpForceNestCheck')) {
+      var FORCE_NEST_KEY = 'swiftedit.warpForceNest.v1';
+      try { $('warpForceNestCheck').checked = localStorage.getItem(FORCE_NEST_KEY) === '1'; } catch (_) {}
+      $('warpForceNestCheck').addEventListener('change', function () {
+        try { localStorage.setItem(FORCE_NEST_KEY, $('warpForceNestCheck').checked ? '1' : '0'); } catch (_) {}
+      });
+    }
     $('auditTimelineBtn').addEventListener('click', runAuditTimeline);
     $('findBinClipBtn').addEventListener('click', runFindBinSelectionOnTimeline);
     $('closeGapsBtn').addEventListener('click', async function () {
