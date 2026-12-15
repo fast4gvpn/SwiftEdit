@@ -988,7 +988,17 @@
 
             <div class="hotkey-form">
               <input type="text" id="hotkeyCaptureInput" class="text-input small" placeholder="Click vào đây rồi nhấn phím (VD: F2, Alt+1)..." readonly />
-              <select id="hotkeyActionSelect" class="text-input small flex-1">
+              <div class="hotkey-picker-wrap" id="hotkeyPickerWrap">
+                <button type="button" id="hotkeyPickerBtn" class="text-input small hotkey-picker-btn">
+                  <span class="hotkey-picker-btn-label" id="hotkeyPickerBtnLabel">🛡️ Chống rung thông minh (Auto-Nest)</span>
+                  <span>▾</span>
+                </button>
+                <div class="hotkey-picker-popover hidden" id="hotkeyPickerPopover">
+                  <input type="text" id="hotkeyPickerSearch" class="text-input small" placeholder="🔍 Gõ tên hiệu ứng hoặc tiện ích (VD: warp, blur, fill)..." />
+                  <div class="hotkey-picker-list" id="hotkeyPickerList"></div>
+                </div>
+              </div>
+              <select id="hotkeyActionSelect" class="hidden">
                 <optgroup label="Tiện Ích DowStream">
                   <option value="tool:smartStabilize">🛡️ Chống rung thông minh (Auto-Nest)</option>
                   <option value="tool:stabilizeAndNext">🛡️ Chống rung &amp; Nhảy clip kế tiếp</option>

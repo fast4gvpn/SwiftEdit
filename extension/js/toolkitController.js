@@ -1371,6 +1371,93 @@
 
     appendGroup('Tất cả Video Effects trên máy', 'videoEffect', res.videoEffects);
     appendGroup('Tất cả Audio Effects trên máy', 'audioEffect', res.audioEffects);
+    rebuildHotkeyPickerList($('hotkeyPickerSearch') ? $('hotkeyPickerSearch').value : '');
+  }
+
+  function rebuildHotkeyPickerList(filterText) {
+    var select = $('hotkeyActionSelect');
+    var list = $('hotkeyPickerList');
+    var btnLabel = $('hotkeyPickerBtnLabel');
+    if (!select || !list) return;
+    if (btnLabel && select.selectedIndex >= 0 && select.options[select.selectedIndex]) {
+      btnLabel.textContent = select.options[select.selectedIndex].text;
+    }
+    var q = String(filterText || '').trim().toLowerCase();
+    list.innerHTML = '';
+
+    var groups = select.querySelectorAll('optgroup');
+    var totalShown = 0;
+    groups.forEach(function (grp) {
+      var opts = Array.prototype.slice.call(grp.querySelectorAll('option'));
+      var matched = q
+        ? opts.filter(function (o) {
+            return (o.textContent || '').toLowerCase().indexOf(q) !== -1 || (o.value || '').toLowerCase().indexOf(q) !== -1;
+          })
+        : opts;
+      if (!matched.length) return;
+      var header = document.createElement('div');
+      header.className = 'hotkey-picker-group';
+      header.textContent = grp.label || '';
+      list.appendChild(header);
+
+      matched.forEach(function (o) {
+        var item = document.createElement('button');
+        item.type = 'button';
+        item.className = 'hotkey-picker-opt' + (select.value === o.value ? ' active' : '');
+        item.textContent = o.textContent;
+        item.setAttribute('data-value', o.value);
+        item.addEventListener('click', function () {
+          select.value = o.value;
+          if (btnLabel) btnLabel.textContent = o.textContent;
+          var pop = $('hotkeyPickerPopover');
+          if (pop) pop.classList.add('hidden');
+          rebuildHotkeyPickerList('');
+          if ($('hotkeyPickerSearch')) $('hotkeyPickerSearch').value = '';
+        });
+        list.appendChild(item);
+        totalShown++;
+      });
+    });
+
+    if (totalShown === 0) {
+      var empty = document.createElement('div');
+      empty.className = 'hint-text';
+      empty.style.padding = '8px';
+      empty.textContent = 'Không tìm thấy chức năng/hiệu ứng khớp "' + filterText + '".';
+      list.appendChild(empty);
+    }
+  }
+
+  function initHotkeyActionPicker() {
+    var btn = $('hotkeyPickerBtn');
+    var pop = $('hotkeyPickerPopover');
+    var search = $('hotkeyPickerSearch');
+    var wrap = $('hotkeyPickerWrap');
+    if (!btn || !pop || !wrap) return;
+
+    rebuildHotkeyPickerList('');
+    btn.addEventListener('click', function (e) {
+      e.stopPropagation();
+      var willOpen = pop.classList.contains('hidden');
+      pop.classList.toggle('hidden');
+      if (willOpen) {
+        rebuildHotkeyPickerList(search ? search.value : '');
+        if (search) setTimeout(function () { search.focus(); }, 20);
+      }
+    });
+    if (search) {
+      search.addEventListener('input', function () {
+        rebuildHotkeyPickerList(search.value);
+      });
+      search.addEventListener('keydown', function (e) {
+        if (e.key === 'Escape') pop.classList.add('hidden');
+      });
+    }
+    document.addEventListener('click', function (e) {
+      if (!wrap.contains(e.target)) {
+        pop.classList.add('hidden');
+      }
+    });
   }
 
   function bindToolkitEvents() {
@@ -4136,6 +4223,7 @@
     try { bindToolkitEvents(); } catch (e) { console.error(e); }
     try { initEaseFlowUI(); } catch (e) { console.error(e); }
     try { initAudioAiTab(); } catch (e) { console.error(e); }
+    try { initHotkeyActionPicker(); } catch (e) { console.error(e); }
     try { initCollapsibleToolCards(); } catch (e) { console.error(e); }
     try { startNativeHotkeyDaemon(); } catch (e) { console.error(e); }
   });

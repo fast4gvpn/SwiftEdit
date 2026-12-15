@@ -1117,6 +1117,7 @@ html, body {
   display: grid;
   grid-template-columns: 1fr;
   gap: 10px;
+  align-items: start;
 }
 
 @media (min-width: 720px) {
@@ -1160,6 +1161,8 @@ html, body {
   display: flex;
   flex-direction: column;
   gap: 9px;
+  align-self: start;
+  min-width: 0;
 }
 
 .tool-card-title {
@@ -1815,9 +1818,11 @@ html, body {
 }
 
 .tool-card.collapsed {
-  padding-top: 8px;
-  padding-bottom: 8px;
+  padding: 8px 11px;
   gap: 0;
+  height: auto;
+  min-height: 0;
+  align-self: start;
 }
 
 .tool-card.collapsed > :not(.tool-card-header-wrap) {
@@ -1826,5 +1831,90 @@ html, body {
 
 .tool-card.collapsed .tool-card-chevron {
   transform: rotate(-90deg);
+}
+
+/* Custom Searchable Hotkey Action Picker (fixes macOS CEP native <select> popup freeze) */
+.hotkey-picker-wrap {
+  position: relative;
+  flex: 1 1 240px;
+  min-width: 0;
+}
+
+.hotkey-picker-btn {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  text-align: left;
+  cursor: pointer;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.hotkey-picker-btn-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.hotkey-picker-popover {
+  position: absolute;
+  top: calc(100% + 4px);
+  left: 0;
+  right: 0;
+  z-index: 9999;
+  background: #1b1e26;
+  border: 1px solid #3b82f6;
+  border-radius: 8px;
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.65);
+  padding: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 290px;
+}
+
+.hotkey-picker-popover.hidden {
+  display: none !important;
+}
+
+.hotkey-picker-list {
+  overflow-y: auto;
+  max-height: 230px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.hotkey-picker-group {
+  font-size: 10.5px;
+  font-weight: 700;
+  color: #93c5fd;
+  padding: 5px 6px 2px;
+  text-transform: uppercase;
+  letter-spacing: 0.4px;
+}
+
+.hotkey-picker-opt {
+  width: 100%;
+  text-align: left;
+  background: transparent;
+  border: none;
+  color: var(--text-primary);
+  font-size: 12px;
+  padding: 5px 8px;
+  border-radius: 5px;
+  cursor: pointer;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.hotkey-picker-opt:hover,
+.hotkey-picker-opt.active {
+  background: rgba(59, 130, 246, 0.28);
+  color: #fff;
 }
 
