@@ -395,6 +395,10 @@
     }
   }
 
+  function sleepMs(ms) {
+    return new Promise(function (resolve) { setTimeout(resolve, ms); });
+  }
+
   async function saveColorSlot(idx) {
     var prevCustomLabel = tkState.colorSlots[idx] && tkState.colorSlots[idx].customLabel;
     if (!appBridge.isCEP) {
@@ -419,19 +423,27 @@
     }
 
     var vaultSaved = false;
+    var bridgeErr = '';
     if (prep.vaultReady && clipboardBridge) {
+      await sleepMs(100);
       var copyRes = await clipboardBridge.focusAndCopy();
       if (copyRes && copyRes.ok) {
         var sw = await appBridge.evalPremiere('dowstreamVaultSwitchForSave()');
         if (sw && sw.ok) {
+          await sleepMs(160);
           var pasteRes = await clipboardBridge.focusAndPaste();
-          await appBridge.evalPremiere('dowstreamVaultFinishSave()');
-          vaultSaved = Boolean(pasteRes && pasteRes.ok);
+          await sleepMs(120);
+          var finSave = await appBridge.evalPremiere('dowstreamVaultFinishSave()');
+          vaultSaved = Boolean(pasteRes && pasteRes.ok && finSave && finSave.ok && finSave.savedVerified);
+          if (!vaultSaved) {
+            bridgeErr = (pasteRes && pasteRes.error) || 'Không thể Paste vào _SwiftEdit_Color_Vault (hãy bấm "🔧 Test Quyền Paste").';
+          }
         } else {
           await appBridge.evalPremiere('dowstreamVaultFinishSave()');
         }
-      } else if (copyRes && copyRes.needsAccessibility) {
-        appBridge.showToast(copyRes.error, 'error');
+      } else {
+        await appBridge.evalPremiere('dowstreamVaultFinishSave()');
+        bridgeErr = (copyRes && copyRes.error) || '';
       }
     }
 
@@ -445,12 +457,13 @@
     };
     persistColorSlots();
     renderColorSlots();
-    appBridge.showToast(
-      vaultSaved
-        ? 'Đã lưu 100% màu (Curves, Wheels, LUT) của "' + prep.clipName + '" vào Ô ' + (idx + 1)
-        : 'Đã lưu Lumetri cơ bản của "' + prep.clipName + '" vào Ô ' + (idx + 1),
-      'success'
-    );
+    if (vaultSaved) {
+      appBridge.showToast('Đã lưu 100% màu (Curves, Wheels, LUT) của "' + prep.clipName + '" vào Ô ' + (idx + 1) + '!', 'success');
+    } else if (bridgeErr) {
+      appBridge.showToast('Đã lưu thông số Basic Ô ' + (idx + 1) + ' (chưa lưu được Curves: ' + bridgeErr + ')', 'error');
+    } else {
+      appBridge.showToast('Đã lưu Lumetri cơ bản của "' + prep.clipName + '" vào Ô ' + (idx + 1), 'success');
+    }
   }
 
   async function applyColorSlot(idx, dropAsAL) {
@@ -471,44 +484,52 @@
       return;
     }
 
+    var bridgeErr = '';
     if (!prep.useScalarFallback && clipboardBridge) {
+      await sleepMs(160);
       var cpRes = await clipboardBridge.focusAndCopy();
       if (!cpRes || !cpRes.ok) {
-        await appBridge.evalPremiere('dowstreamVaultSelectTargetsForApply(' + JSON.stringify(JSON.stringify({ dropAsAL: false })) + ')');
+        bridgeErr = (cpRes && cpRes.error) || 'Copy từ Vault thất bại.';
+        await appBridge.evalPremiere('dowstreamVaultSelectTargetsForApply(' + JSON.stringify(JSON.stringify({ dropAsAL: false, clearExistingLumetri: false })) + ')');
         await appBridge.evalPremiere('dowstreamFinishColorPaste()');
-        if (cpRes && cpRes.needsAccessibility) {
-          appBridge.showToast(cpRes.error, 'error');
-          return;
-        }
       } else {
-        var selRes = await appBridge.evalPremiere('dowstreamVaultSelectTargetsForApply(' + JSON.stringify(JSON.stringify({ dropAsAL: Boolean(dropAsAL) })) + ')');
+        var selRes = await appBridge.evalPremiere('dowstreamVaultSelectTargetsForApply(' + JSON.stringify(JSON.stringify({ dropAsAL: Boolean(dropAsAL), clearExistingLumetri: !dropAsAL })) + ')');
         if (selRes && selRes.ok) {
+          await sleepMs(160);
           if (dropAsAL) {
             var pAl = await clipboardBridge.focusAndPaste();
-            await appBridge.evalPremiere('dowstreamVaultFinishDropAL()');
-            if (pAl && pAl.ok) {
+            await sleepMs(120);
+            var finAl = await appBridge.evalPremiere('dowstreamVaultFinishDropAL()');
+            if (pAl && pAl.ok && finAl && finAl.dropped) {
               appBridge.showToast('Đã thả Adjustment Layer màu Ô ' + (idx + 1) + ' lên trên!', 'success');
               return;
             }
+            bridgeErr = (pAl && pAl.error) || 'Không thả được Adjustment Layer (hãy bấm "🔧 Test Quyền Paste").';
           } else {
             var paRes = await clipboardBridge.focusAndPasteAttributes();
+            await sleepMs(120);
             var finRes = await appBridge.evalPremiere('dowstreamFinishColorPaste()');
-            if (paRes && paRes.ok && finRes && finRes.ok) {
-              appBridge.showToast('Đã áp 100% màu (Curves, Wheels, LUT) Ô ' + (idx + 1) + ' cho ' + finRes.applied + ' clip!', 'success');
+            if (paRes && paRes.ok && finRes && finRes.ok && finRes.verifiedCount > 0) {
+              appBridge.showToast('Đã áp 100% màu (Curves, Wheels, LUT) Ô ' + (idx + 1) + ' cho ' + finRes.verifiedCount + ' clip!', 'success');
               return;
             }
+            bridgeErr = (paRes && paRes.error) || 'Paste Attributes chưa dán được Lumetri (hãy bấm "🔧 Test Quyền Paste" để kiểm tra quyền Accessibility).';
           }
         }
       }
     }
 
     if (dropAsAL) {
-      appBridge.showToast('Chưa có mẫu Adjustment Layer trong Vault của Project này — hãy bấm Lưu lại 1 lần.', 'error');
+      appBridge.showToast(bridgeErr || 'Chưa có mẫu Adjustment Layer trong Vault của Project này — hãy bấm Lưu lại 1 lần.', 'error');
       return;
     }
     var res = await callExtendScript('dowstreamApplyColorSlot', { values: slot.values, instances: slot.instances }, 'Áp Ô Màu ' + (idx + 1));
     if (res.ok && !res.simulated) {
-      appBridge.showToast('Đã áp màu Ô ' + (idx + 1) + ' cho ' + res.applied + ' clip.', 'success');
+      if (bridgeErr) {
+        appBridge.showToast('Đã áp màu Basic Ô ' + (idx + 1) + ' (' + bridgeErr + ')', 'error');
+      } else {
+        appBridge.showToast('Đã áp màu Ô ' + (idx + 1) + ' cho ' + res.applied + ' clip.', 'success');
+      }
     }
   }
 
@@ -522,36 +543,63 @@
       return prep || { ok: false };
     }
 
+    var bridgeErr = '';
     if (clipboardBridge) {
+      await sleepMs(100);
       var cpRes = await clipboardBridge.focusAndCopy();
       if (cpRes && cpRes.ok) {
-        var selRes = await appBridge.evalPremiere('dowstreamSelectSyncTargets()');
+        var selRes = await appBridge.evalPremiere('dowstreamSelectSyncTargets(' + JSON.stringify(JSON.stringify({ clearExistingLumetri: true })) + ')');
         if (selRes && selRes.ok) {
+          await sleepMs(120);
           var paRes = await clipboardBridge.focusAndPasteAttributes();
+          await sleepMs(120);
           var finRes = await appBridge.evalPremiere('dowstreamFinishColorPaste()');
-          if (paRes && paRes.ok && finRes && finRes.ok) {
+          if (paRes && paRes.ok && finRes && finRes.ok && finRes.verifiedCount > 0) {
             var modeLabel = prep.mode === 'adjustment_layer' ? 'Adjustment Layer cùng nguồn' : 'mảnh cắt';
             appBridge.showToast(
-              'Đã đồng bộ 100% màu (Curves, Wheels, LUT) của "' + prep.sourceName + '" cho ' + finRes.applied + ' ' + modeLabel + '!',
+              'Đã đồng bộ 100% màu (Curves, Wheels, LUT) của "' + prep.sourceName + '" cho ' + finRes.verifiedCount + ' ' + modeLabel + '!',
               'success'
             );
             return finRes;
           }
+          bridgeErr = (paRes && paRes.error) || 'Paste Attributes chưa dán được (hãy kiểm tra quyền Accessibility hoặc bấm "🎯 Chỉ Chọn Cùng Source" rồi Cmd+Option+V).';
         }
       } else {
         await appBridge.evalPremiere('dowstreamFinishColorPaste()');
-        if (cpRes && cpRes.needsAccessibility) {
-          appBridge.showToast(cpRes.error, 'error');
-          return { ok: false };
-        }
+        bridgeErr = (cpRes && cpRes.error) || 'Copy từ Timeline thất bại.';
       }
     }
 
+    if (bridgeErr) {
+      appBridge.showToast(bridgeErr, 'error');
+      return { ok: false, error: bridgeErr };
+    }
     var fallbackRes = await callExtendScript('dowstreamSyncColorBySource', { fromPlayheadOnly: fromPh }, 'Đồng bộ màu cùng Source');
     if (fallbackRes.ok && !fallbackRes.simulated) {
       appBridge.showToast('Đã đồng bộ Lumetri của "' + fallbackRes.sourceName + '" cho ' + fallbackRes.synced + ' mảnh cắt!', 'success');
     }
     return fallbackRes;
+  }
+
+  async function runExportCurrentFrame() {
+    if (!appBridge.isCEP) {
+      appBridge.showToast('[Giả lập] Đã chụp khung hình PNG tại Playhead!', 'success');
+      return;
+    }
+    try {
+      var os = appBridge.nodeRequire('os');
+      var fs = appBridge.nodeRequire('fs');
+      var outDir = nodePath.join(os.homedir(), 'Desktop', 'SwiftEdit_Frames');
+      fs.mkdirSync(outDir, { recursive: true });
+      var stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+      var outPath = nodePath.join(outDir, 'Frame_' + stamp + '.png');
+      var res = await callExtendScript('dowstreamExportCurrentFramePNG', { outputPath: outPath, importToBin: true }, 'Chụp Frame PNG');
+      if (res.ok) {
+        appBridge.showToast('📸 Đã xuất PNG vào Desktop/SwiftEdit_Frames & nạp vào Bin!', 'success');
+      }
+    } catch (e) {
+      appBridge.showToast('Lỗi xuất Frame PNG: ' + e.message, 'error');
+    }
   }
 
   /* 3. Beat Detection & Auto-Ducking */
@@ -1208,6 +1256,37 @@
         return;
       }
       if (target === 'dropAdj') return callExtendScript('dowstreamDropAdjustmentLayer', {}, 'Thả Adjustment Layer');
+      if (target === 'batchCrossDissolve') {
+        var rCd = await callExtendScript('dowstreamApplyBatchTransitions', { kind: 'video', videoTransition: 'Cross Dissolve', edge: 'both', frames: 12 }, 'Cross Dissolve 2 đầu');
+        if (rCd.ok && !rCd.simulated) appBridge.showToast('✨ Đã thêm ' + rCd.appliedVideo + ' chuyển cảnh Cross Dissolve!', 'success');
+        return;
+      }
+      if (target === 'batchAudioFade') {
+        var rAf = await callExtendScript('dowstreamApplyBatchTransitions', { kind: 'audio', audioTransition: 'Constant Power', edge: 'both', frames: 12 }, 'Constant Power Audio');
+        if (rAf.ok && !rAf.simulated) appBridge.showToast('🔊 Đã thêm ' + rAf.appliedAudio + ' fade Constant Power!', 'success');
+        return;
+      }
+      if (target === 'copyMotion') {
+        var rCm = await callExtendScript('dowstreamCopyMotionParams', {}, 'Copy Motion');
+        if (rCm.ok && !rCm.simulated) appBridge.showToast('📋 Đã copy Motion từ "' + rCm.clipName + '"!', 'success');
+        return;
+      }
+      if (target === 'pasteMotion') {
+        var rPm = await callExtendScript('dowstreamPasteMotionParams', {}, 'Paste Motion');
+        if (rPm.ok && !rPm.simulated) appBridge.showToast('📌 Đã dán Motion cho ' + rPm.applied + ' clip!', 'success');
+        return;
+      }
+      if (target === 'setInOut') {
+        var rIo = await callExtendScript('dowstreamSetInOutFromSelection', {}, 'Đặt In/Out khớp clip chọn');
+        if (rIo.ok && !rIo.simulated) appBridge.showToast('[ ] Đã đặt In/Out: ' + rIo.inSec + 's → ' + rIo.outSec + 's (' + rIo.durationSec + 's)!', 'success');
+        return;
+      }
+      if (target === 'toggleDisable') {
+        var rTd = await callExtendScript('dowstreamToggleClipEnabled', {}, 'Bật/Tắt clip chọn');
+        if (rTd.ok && !rTd.simulated) appBridge.showToast((rTd.disabled ? '🔇 Đã tắt ' : '👁️ Đã bật ') + rTd.count + ' clip!', 'success');
+        return;
+      }
+      if (target === 'exportFramePng') return runExportCurrentFrame();
     }
 
     var res = await callExtendScript(
@@ -1357,6 +1436,101 @@
       var fromPh = $('syncFromPlayheadCheck').checked;
       await runSourceColorSync(fromPh);
     });
+    if ($('selectSameSourceBtn')) {
+      $('selectSameSourceBtn').addEventListener('click', async function () {
+        var fromPh = $('syncFromPlayheadCheck').checked;
+        var res = await callExtendScript('dowstreamSelectSameSourceOnly', { fromPlayheadOnly: fromPh }, 'Chọn mọi mảnh cùng Source');
+        if (res.ok && !res.simulated) {
+          appBridge.showToast('🎯 Đã bôi chọn ' + res.selectedCount + ' mảnh cùng nguồn "' + res.sourceName + '"! (Có thể bấm Cmd+Option+V ngay)', 'success');
+        }
+      });
+    }
+    if ($('checkColorBridgeBtn')) {
+      $('checkColorBridgeBtn').addEventListener('click', async function () {
+        if (!clipboardBridge) {
+          appBridge.showToast('Không có nativeClipboardBridge trong chế độ Simulator.', 'error');
+          return;
+        }
+        var chk = await clipboardBridge.checkAutomationHealth();
+        if (chk && chk.ok) {
+          appBridge.showToast('✅ Quyền Accessibility & kết nối menu Premiere OK (' + (chk.stdout || 'Ready') + ')!', 'success');
+        } else {
+          appBridge.showToast((chk && chk.error) || 'Chưa cấp quyền Accessibility cho Premiere / osascript.', 'error');
+        }
+      });
+    }
+
+    // Pro Editing Utilities
+    if ($('applyBatchVideoTransBtn')) {
+      $('applyBatchVideoTransBtn').addEventListener('click', async function () {
+        var trans = $('batchTransSelect').value || 'Cross Dissolve';
+        var edge = $('batchTransEdgeSelect').value || 'both';
+        var frames = Number($('batchTransFramesInput').value) || 12;
+        var res = await callExtendScript('dowstreamApplyBatchTransitions', { kind: 'video', videoTransition: trans, edge: edge, frames: frames }, 'Thêm chuyển cảnh Video');
+        if (res.ok && !res.simulated) {
+          appBridge.showToast('✨ Đã thêm ' + res.appliedVideo + ' chuyển cảnh ' + trans + ' (' + frames + 'f)!', 'success');
+        }
+      });
+    }
+    if ($('applyBatchAudioTransBtn')) {
+      $('applyBatchAudioTransBtn').addEventListener('click', async function () {
+        var edge = $('batchTransEdgeSelect').value || 'both';
+        var frames = Number($('batchTransFramesInput').value) || 12;
+        var res = await callExtendScript('dowstreamApplyBatchTransitions', { kind: 'audio', audioTransition: 'Constant Power', edge: edge, frames: frames }, 'Thêm Constant Power Audio');
+        if (res.ok && !res.simulated) {
+          appBridge.showToast('🔊 Đã thêm ' + res.appliedAudio + ' fade mượt Audio Constant Power!', 'success');
+        }
+      });
+    }
+    if ($('copyMotionBtn')) {
+      $('copyMotionBtn').addEventListener('click', async function () {
+        var res = await callExtendScript('dowstreamCopyMotionParams', {}, 'Copy Motion');
+        if (res.ok && !res.simulated) {
+          appBridge.showToast('📋 Đã copy Motion' + (res.hasCrop ? ' + Crop' : '') + ' của "' + res.clipName + '"!', 'success');
+        }
+      });
+    }
+    if ($('pasteMotionBtn')) {
+      $('pasteMotionBtn').addEventListener('click', async function () {
+        var res = await callExtendScript('dowstreamPasteMotionParams', {}, 'Paste Motion');
+        if (res.ok && !res.simulated) {
+          appBridge.showToast('📌 Đã dán Motion của "' + res.fromName + '" cho ' + res.applied + ' clip!', 'success');
+        }
+      });
+    }
+    if ($('setInOutSelBtn')) {
+      $('setInOutSelBtn').addEventListener('click', async function () {
+        var res = await callExtendScript('dowstreamSetInOutFromSelection', {}, 'Đặt In/Out khớp clip chọn');
+        if (res.ok && !res.simulated) {
+          appBridge.showToast('[ ] Đã đặt In/Out: ' + res.inSec + 's → ' + res.outSec + 's (dài ' + res.durationSec + 's)!', 'success');
+        }
+      });
+    }
+    if ($('toggleDisableClipBtn')) {
+      $('toggleDisableClipBtn').addEventListener('click', async function () {
+        var res = await callExtendScript('dowstreamToggleClipEnabled', {}, 'Bật/Tắt clip chọn');
+        if (res.ok && !res.simulated) {
+          appBridge.showToast((res.disabled ? '🔇 Đã tắt ' : '👁️ Đã bật ') + res.count + ' clip!', 'success');
+        }
+      });
+    }
+    if ($('exportFramePngBtn')) {
+      $('exportFramePngBtn').addEventListener('click', runExportCurrentFrame);
+    }
+    if ($('applyLetterboxBtn')) {
+      $('applyLetterboxBtn').addEventListener('click', async function () {
+        var ratio = Number($('letterboxRatioSelect').value) || 0;
+        var res = await callExtendScript('dowstreamApplyCinemaLetterbox', { ratio: ratio }, 'Áp khung Letterbox');
+        if (res.ok && !res.simulated) {
+          appBridge.showToast(
+            ratio > 0
+              ? '🎬 Đã áp khung điện ảnh ' + ratio + ':1 (Crop ' + res.cropPct + '%) cho ' + res.count + ' clip!'
+              : '🎬 Đã gỡ viền Letterbox (Crop 0%) cho ' + res.count + ' clip!',
+            'success'
+          );
+        }
+      });
+    }
     $('autoLabelSourceBtn').addEventListener('click', async function () {
       var res = await callExtendScript('dowstreamAutoLabelBySource', {}, 'Tô màu Label theo Source');
       if (res.ok && !res.simulated) {

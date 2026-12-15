@@ -373,6 +373,47 @@
               </div>
               <button class="primary-btn small" id="insertTitleBtn" type="button">+ Chèn Khung Chữ Tại Playhead</button>
             </div>
+
+            <!-- Card: Pro Editing Utilities -->
+            <div class="tool-card">
+              <div class="tool-card-title">⚡ Tiện Ích Dựng Nhanh Pro (Chuyển Cảnh • Motion • Frame)</div>
+              <div class="tool-row">
+                <select id="batchTransSelect" class="text-input small flex-1">
+                  <option value="Cross Dissolve">Cross Dissolve (Mờ mượt)</option>
+                  <option value="Dip to Black">Dip to Black (Chớp đen)</option>
+                  <option value="Dip to White">Dip to White (Chớp trắng)</option>
+                  <option value="Film Dissolve">Film Dissolve (Điện ảnh)</option>
+                </select>
+                <select id="batchTransEdgeSelect" class="text-input small" style="flex:0 0 92px">
+                  <option value="both">2 Đầu</option>
+                  <option value="start">Chỉ Đầu</option>
+                  <option value="end">Chỉ Cuối</option>
+                </select>
+                <label class="mini-field" style="flex:0 0 68px"><span>Frames</span><input type="number" id="batchTransFramesInput" class="text-input small" value="12" min="2" max="90" /></label>
+              </div>
+              <div class="action-row">
+                <button class="primary-btn small flex-1" id="applyBatchVideoTransBtn" type="button">✨ Chuyển Cảnh Video</button>
+                <button class="secondary-btn small flex-1" id="applyBatchAudioTransBtn" type="button" title="Thêm Constant Power chống khực tiếng ở mọi vết cắt Audio đang chọn">🔊 Mượt Audio</button>
+              </div>
+              <div class="action-row" style="flex-wrap:wrap">
+                <button class="secondary-btn small flex-1" id="copyMotionBtn" type="button" title="Copy riêng Position, Scale, Rotation, Crop của clip đang chọn">📋 Copy Motion</button>
+                <button class="accent-btn small flex-1" id="pasteMotionBtn" type="button" title="Dán Motion/Crop sang nhiều clip mà không dính Lumetri màu">📌 Paste Motion</button>
+              </div>
+              <div class="action-row" style="flex-wrap:wrap">
+                <button class="secondary-btn small flex-1" id="setInOutSelBtn" type="button" title="Đặt In/Out khớp đúng các clip đang chọn để render/export nhanh">[ ] In/Out Clip</button>
+                <button class="secondary-btn small" id="toggleDisableClipBtn" type="button" title="Bật/Tắt nhanh các clip đang chọn">👁️ Bật/Tắt</button>
+                <button class="secondary-btn small" id="exportFramePngBtn" type="button" title="Chụp khung hình hiện tại tại Playhead ra file PNG và nạp vào Bin">📸 Chụp Frame</button>
+              </div>
+              <div class="tool-row" style="margin-top:2px">
+                <select id="letterboxRatioSelect" class="text-input small flex-1">
+                  <option value="2.35">Khung Điện Ảnh 2.35:1 (Anamorphic)</option>
+                  <option value="2.39">Khung Điện Ảnh 2.39:1 (CinemaScope)</option>
+                  <option value="2.0">Khung 2.00:1 (Univisium / Netflix)</option>
+                  <option value="0">Gỡ Letterbox (Trả về 0%)</option>
+                </select>
+                <button class="secondary-btn small" id="applyLetterboxBtn" type="button">🎬 Áp Khung</button>
+              </div>
+            </div>
           </div>
         </div>
 
@@ -463,8 +504,12 @@
               </label>
               <div class="action-row" style="flex-wrap:wrap">
                 <button class="accent-btn small flex-1" id="syncColorSourceBtn" type="button">Đồng Bộ Mọi Mảnh Cùng Source</button>
-                <button class="secondary-btn small" id="autoLabelSourceBtn" type="button">🏷️ Tô Label Theo Source</button>
-                <button class="secondary-btn small" id="resetClipColorBtn" type="button" title="Xóa / Reset toàn bộ Lumetri Color trên clip đang chọn về gốc">🧹 Reset Màu Clip Chọn</button>
+                <button class="secondary-btn small" id="selectSameSourceBtn" type="button" title="Bôi chọn tất cả mảnh cùng nguồn (kể cả Nest / Adjustment Layer) để bạn tự kiểm tra hoặc Paste tay">🎯 Chỉ Chọn Cùng Source</button>
+              </div>
+              <div class="action-row" style="flex-wrap:wrap">
+                <button class="secondary-btn small flex-1" id="autoLabelSourceBtn" type="button">🏷️ Tô Label Theo Source</button>
+                <button class="secondary-btn small" id="resetClipColorBtn" type="button" title="Xóa / Reset toàn bộ Lumetri Color trên clip đang chọn về gốc">🧹 Reset Màu</button>
+                <button class="secondary-btn small" id="checkColorBridgeBtn" type="button" title="Kiểm tra quyền Accessibility / kết nối Copy-Paste Attributes với Premiere">🔧 Test Quyền Paste</button>
               </div>
             </div>
 
@@ -956,6 +1001,13 @@
                   <option value="tool:dropBlurRegion">+ Thả vùng Blur nhanh</option>
                   <option value="tool:closeGaps">🧲 Dồn khít khoảng trống Timeline</option>
                   <option value="tool:dropAdj">+ Thả Adjustment Layer</option>
+                  <option value="tool:batchCrossDissolve">✨ Thêm Cross Dissolve 2 đầu clip</option>
+                  <option value="tool:batchAudioFade">🔊 Thêm Constant Power mượt âm thanh</option>
+                  <option value="tool:copyMotion">📋 Copy Motion (Position/Scale/Crop)</option>
+                  <option value="tool:pasteMotion">📌 Paste Motion sang clip chọn</option>
+                  <option value="tool:setInOut">[ ] Đặt In/Out khớp clip chọn</option>
+                  <option value="tool:toggleDisable">👁️ Bật/Tắt nhanh clip chọn</option>
+                  <option value="tool:exportFramePng">📸 Chụp Frame PNG tại Playhead</option>
                 </optgroup>
                 <optgroup label="Video Effects (Premiere)">
                   <option value="videoEffect:Warp Stabilizer">Effect: Warp Stabilizer</option>

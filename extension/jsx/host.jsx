@@ -946,13 +946,15 @@ function dowstreamAutoLabelBySource() {
       for (var c = 0; c < tr.clips.numItems; c++) {
         var clip = tr.clips[c];
         if (!clip || !clip.projectItem || !clip.projectItem.setColorLabel) continue;
-        var key = clip.projectItem.nodeId || clip.projectItem.name;
+        if (_etIsAdjustmentLayerClip(clip)) continue;
+        var srcKeys = _etResolveClipSourceKeys(clip);
+        var key = (srcKeys.paths && srcKeys.paths[0]) || (srcKeys.nodeIds && srcKeys.nodeIds[0]) || clip.projectItem.nodeId || clip.projectItem.name;
         if (!seen[key]) {
           seen[key] = nextColor;
-          clip.projectItem.setColorLabel(nextColor);
           nextColor = (nextColor % 14) + 1;
           groups++;
         }
+        try { clip.projectItem.setColorLabel(seen[key]); } catch (_) {}
       }
     }
     return _etStringify({ ok: true, sourcesLabeled: groups });
@@ -1279,6 +1281,12 @@ function dowstreamSmartStabilize(optionsJson) {
           } catch (_stripErr) {}
 
           subSeq.name = 'Nest_Stabilize_' + clip.name;
+          try {
+            var nestBin = _dsFindOrCreateBin('SwiftEdit Stabilize Nests');
+            if (nestBin && subSeq.projectItem && subSeq.projectItem.moveBin) {
+              subSeq.projectItem.moveBin(nestBin);
+            }
+          } catch (_nbErr) {}
 
           // Strip audio channel mapping from subsequence item so overwriteClip inserts VIDEO ONLY (zero Lock Track steps!)
           var mappedZeroAudio = false;
@@ -1375,6 +1383,7 @@ function dowstreamAuditTimeline() {
     if (!seq) return _etStringify({ ok: false, error: 'Ch\u01b0a m\u1edf Sequence.' });
 
     var warpNames = ['AE.ADBE SubspaceStabilizer', 'ADBE SubspaceStabilizer', 'Warp Stabilizer'];
+    var normalBlendVal = _etGetSequenceNormalBlendValue(seq);
     var items = [];
 
     for (var t = 0; t < seq.videoTracks.numTracks; t++) {
@@ -1382,16 +1391,19 @@ function dowstreamAuditTimeline() {
       for (var c = 0; c < tr.clips.numItems; c++) {
         var clip = tr.clips[c];
         if (!clip) continue;
+        if (_etIsAdjustmentLayerClip(clip) || _etIsOverlayClip(clip, normalBlendVal)) continue;
         var spd = clip.getSpeed ? Math.round(Number(clip.getSpeed()) * 100) : 100;
         var hasWarp = Boolean(_etFindComponent(clip, warpNames));
+        var hasTr = _etHasTimeRemapping(clip);
         items.push({
-          name: clip.name,
+          name: clip.name + (hasTr ? ' [TimeRemap]' : ''),
           track: 'V' + (t + 1),
           startSec: Number(Number(clip.start.seconds).toFixed(2)),
-          speedPct: spd,
-          hasWarp: hasWarp
+          speedPct: hasTr && spd === 100 ? 50 : spd,
+          hasWarp: hasWarp,
+          hasTimeRemap: hasTr
         });
-        if (items.length >= 80) break;
+        if (items.length >= 120) break;
       }
     }
     return _etStringify({ ok: true, items: items });
@@ -1446,18 +1458,26 @@ function dowstreamCloseAllGaps() {
       var gap = oldStartSec - cursorSec;
 
       if (gap > 0.04) {
+        var deltaTime = _etMakeTime(-gap);
         var newStartTime = _etMakeTime(cursorSec);
         // Move matching linked audio clip on corresponding audio track first to preserve A/V sync
         if (aTrack && !aLocked) {
           for (var a = 0; a < aTrack.clips.numItems; a++) {
             var aClip = aTrack.clips[a];
             if (aClip && Math.abs(Number(aClip.start.seconds) - oldStartSec) < 0.06) {
-              try { aClip.start = _etMakeTime(cursorSec); } catch (_err) {}
+              try {
+                if (aClip.move) { aClip.move(deltaTime); } else { aClip.start = newStartTime; }
+              } catch (_err) {}
               break;
             }
           }
         }
-        clip.start = newStartTime;
+        if (clip.move) {
+          clip.move(deltaTime);
+        } else {
+          clip.start = newStartTime;
+          try { clip.end = _etMakeTime(cursorSec + durSec); } catch (_ce) {}
+        }
         moved++;
         cursorSec = cursorSec + durSec;
       } else {
@@ -2553,6 +2573,7 @@ function dowstreamScanFrameIssues() {
 
     var seqW = Number(seq.frameSizeHorizontal) || 1920;
     var seqH = Number(seq.frameSizeVertical) || 1080;
+    var normalBlendVal = _etGetSequenceNormalBlendValue(seq);
     var issues = [];
 
     for (var t = 0; t < seq.videoTracks.numTracks; t++) {
@@ -2560,6 +2581,9 @@ function dowstreamScanFrameIssues() {
       for (var c = 0; c < tr.clips.numItems; c++) {
         var clip = tr.clips[c];
         if (!clip || !clip.projectItem) continue;
+        if (_etIsAdjustmentLayerClip(clip) || _etIsOverlayClip(clip, normalBlendVal)) continue;
+        // Skip split-screen Grid cells (which have both Transform and Crop intentionally)
+        if (_etFindComponent(clip, ['AE.ADBE Crop', 'ADBE Crop', 'Crop']) && _etFindComponent(clip, ['AE.ADBE Geometry2', 'ADBE Geometry2', 'Transform'])) continue;
         var motion = _etFindComponent(clip, ['AE.ADBE Motion', 'ADBE Motion', 'Motion']);
         if (!motion) continue;
         var scaleProp = _etFindProp(motion, ['Scale']);
@@ -2606,6 +2630,7 @@ function dowstreamFixFrameIssues() {
 
     var seqW = Number(seq.frameSizeHorizontal) || 1920;
     var seqH = Number(seq.frameSizeVertical) || 1080;
+    var normalBlendVal = _etGetSequenceNormalBlendValue(seq);
     var fixed = 0;
 
     for (var t = 0; t < seq.videoTracks.numTracks; t++) {
@@ -2613,6 +2638,8 @@ function dowstreamFixFrameIssues() {
       for (var c = 0; c < tr.clips.numItems; c++) {
         var clip = tr.clips[c];
         if (!clip || !clip.projectItem) continue;
+        if (_etIsAdjustmentLayerClip(clip) || _etIsOverlayClip(clip, normalBlendVal)) continue;
+        if (_etFindComponent(clip, ['AE.ADBE Crop', 'ADBE Crop', 'Crop']) && _etFindComponent(clip, ['AE.ADBE Geometry2', 'ADBE Geometry2', 'Transform'])) continue;
         var motion = _etFindComponent(clip, ['AE.ADBE Motion', 'ADBE Motion', 'Motion']);
         if (!motion) continue;
         var scaleProp = _etFindProp(motion, ['Scale']);
@@ -4038,15 +4065,100 @@ function dowstreamPrepareSourceSync(optionsJson) {
   }
 }
 
-function dowstreamSelectSyncTargets() {
+function _etActivateSequence(seqObj) {
+  if (!seqObj || !app.project) return false;
+  try {
+    if (app.project.openSequence && seqObj.sequenceID) {
+      app.project.openSequence(seqObj.sequenceID);
+    }
+  } catch (_) {}
+  try {
+    app.project.activeSequence = seqObj;
+  } catch (_) {}
+  return true;
+}
+
+function _etRemoveLumetriFromClips(seq, snaps) {
+  if (!seq || !snaps || !snaps.length) return 0;
+  var qeSeq = _etEnsureQE();
+  if (!qeSeq) return 0;
+  var removed = 0;
+  for (var i = 0; i < snaps.length; i++) {
+    var s = snaps[i];
+    try {
+      var qItem = _etGetQeTrackItem(qeSeq, false, s.trackIndex, s.startTicks);
+      if (qItem && typeof qItem.numComponents === 'number') {
+        for (var c = qItem.numComponents - 1; c >= 0; c--) {
+          var qComp = qItem.getComponentAt(c);
+          if (qComp && (qComp.name === 'Lumetri Color' || qComp.matchName === 'AE.ADBE Lumetri') && qComp.remove) {
+            qComp.remove();
+            removed++;
+          }
+        }
+      }
+    } catch (_) {}
+  }
+  return removed;
+}
+
+function _etFindVaultClipAtSlot(vaultSeq, slotIndex) {
+  if (!vaultSeq || !vaultSeq.videoTracks) return null;
+  var slotSec = slotIndex * 10;
+  for (var vt = 0; vt < vaultSeq.videoTracks.numTracks; vt++) {
+    var vTr = vaultSeq.videoTracks[vt];
+    if (!vTr || !vTr.clips) continue;
+    for (var c = 0; c < vTr.clips.numItems; c++) {
+      var cl = vTr.clips[c];
+      if (!cl) continue;
+      var cs = Number(cl.start.seconds) || 0;
+      if (cs >= slotSec - 0.5 && cs < slotSec + 9.5) {
+        return { clip: cl, trackIndex: vt };
+      }
+    }
+  }
+  return null;
+}
+
+function dowstreamSelectSameSourceOnly(optionsJson) {
+  try {
+    var prepRaw = dowstreamPrepareSourceSync(optionsJson);
+    var prep = _etParseJson(prepRaw);
+    if (!prep || !prep.ok) return prepRaw;
+    var snapObj = $.global._dsColorSyncSnapshot;
+    var seq = app.project && app.project.activeSequence;
+    if (seq && snapObj && snapObj.snaps) {
+      for (var i = 0; i < snapObj.snaps.length; i++) {
+        var s = snapObj.snaps[i];
+        var cl = _etFindClipByKey(seq, s.trackIndex, s.startTicks);
+        if (cl) cl.setSelected(true, true);
+      }
+    }
+    $.global._dsColorSyncSnapshot = null;
+    return _etStringify({
+      ok: true,
+      mode: prep.mode,
+      sourceName: prep.sourceName,
+      selectedCount: (prep.targetCount || 0) + 1
+    });
+  } catch (e) {
+    return _etStringify({ ok: false, error: String(e) });
+  }
+}
+
+function dowstreamSelectSyncTargets(optionsJson) {
   try {
     var snapObj = $.global._dsColorSyncSnapshot;
     if (!snapObj || !snapObj.snaps || !snapObj.snaps.length) {
       return _etStringify({ ok: false, error: 'Kh\u00f4ng c\u00f3 danh s\u00e1ch clip \u0111\u00edch.' });
     }
+    var opts = _etParseJson(optionsJson);
     var seq = _etFindSequenceByIdOrItem(snapObj.seqId, null) || (app.project && app.project.activeSequence);
     if (!seq) return _etStringify({ ok: false, error: 'Kh\u00f4ng t\u00ecm th\u1ea5y Sequence g\u1ed1c.' });
-    app.project.activeSequence = seq;
+    _etActivateSequence(seq);
+
+    if (opts.clearExistingLumetri !== false) {
+      _etRemoveLumetriFromClips(seq, snapObj.snaps);
+    }
 
     _etDeselectAllClips(seq);
     var count = 0;
@@ -4067,11 +4179,22 @@ function dowstreamSelectSyncTargets() {
 function dowstreamFinishColorPaste() {
   try {
     var snapObj = $.global._dsColorSyncSnapshot;
-    if (!snapObj) return _etStringify({ ok: true, restored: 0 });
+    if (!snapObj) return _etStringify({ ok: true, applied: 0, verifiedCount: 0 });
     var seq = _etFindSequenceByIdOrItem(snapObj.seqId, null) || (app.project && app.project.activeSequence);
     var restored = _etRestoreTransforms(seq, snapObj.snaps);
+    var lumetriNames = ['AE.ADBE Lumetri', 'ADBE Lumetri', 'Lumetri Color'];
+    var verifiedCount = 0;
+    if (seq && snapObj.snaps) {
+      for (var i = 0; i < snapObj.snaps.length; i++) {
+        var s = snapObj.snaps[i];
+        var cl = _etFindClipByKey(seq, s.trackIndex, s.startTicks);
+        if (cl && _etFindAllComponents(cl, lumetriNames).length > 0) {
+          verifiedCount++;
+        }
+      }
+    }
     $.global._dsColorSyncSnapshot = null;
-    return _etStringify({ ok: true, applied: restored });
+    return _etStringify({ ok: true, applied: restored, verifiedCount: verifiedCount });
   } catch (e) {
     return _etStringify({ ok: false, error: String(e) });
   }
@@ -4086,7 +4209,6 @@ function _etFindOrCreateColorVaultSequence(templateSeq) {
   var okClone = templateSeq.clone();
   if (!okClone) return null;
 
-  // Locate newest cloned sequence
   var clonedSeq = null;
   var cloneBase = String(templateSeq.name || '');
   for (var i = app.project.sequences.numItems - 1; i >= 0; i--) {
@@ -4156,6 +4278,7 @@ function dowstreamVaultEnsureAndPrepareSave(slotIndex) {
       isAL: _etIsAdjustmentLayerClip(refClip)
     };
 
+    _etActivateSequence(seq);
     _etDeselectAllClips(seq);
     refClip.setSelected(true, true);
 
@@ -4179,19 +4302,19 @@ function dowstreamVaultSwitchForSave() {
     var vaultSeq = _etFindSequenceByIdOrItem(ctx.vaultSeqId, { name: '_SwiftEdit_Color_Vault' });
     if (!vaultSeq) return _etStringify({ ok: false, error: 'Kh\u00f4ng t\u00ecm th\u1ea5y _SwiftEdit_Color_Vault.' });
 
-    app.project.activeSequence = vaultSeq;
+    _etActivateSequence(vaultSeq);
     var slotSec = ctx.slotIndex * 10;
-    var vTr = vaultSeq.videoTracks[0];
-    for (var c = vTr.clips.numItems - 1; c >= 0; c--) {
-      var cl = vTr.clips[c];
-      if (!cl) continue;
-      var cs = Number(cl.start.seconds) || 0;
-      if (cs >= slotSec - 0.5 && cs < slotSec + 9.5) {
-        try { cl.remove(false, false); } catch (_) {}
-      }
-    }
     for (var vt = 0; vt < vaultSeq.videoTracks.numTracks; vt++) {
-      try { vaultSeq.videoTracks[vt].setTargeted(vt === 0, true); } catch (_) {}
+      var vTr = vaultSeq.videoTracks[vt];
+      for (var c = vTr.clips.numItems - 1; c >= 0; c--) {
+        var cl = vTr.clips[c];
+        if (!cl) continue;
+        var cs = Number(cl.start.seconds) || 0;
+        if (cs >= slotSec - 0.5 && cs < slotSec + 9.5) {
+          try { cl.remove(false, false); } catch (_) {}
+        }
+      }
+      try { vTr.setTargeted(vt === 0, true); } catch (_) {}
     }
     vaultSeq.setPlayerPosition(_etMakeTime(slotSec).ticks);
     return _etStringify({ ok: true });
@@ -4203,12 +4326,29 @@ function dowstreamVaultSwitchForSave() {
 function dowstreamVaultFinishSave() {
   try {
     var ctx = $.global._dsVaultSaveCtx;
-    if (ctx && ctx.origSeqId) {
-      var origSeq = _etFindSequenceByIdOrItem(ctx.origSeqId, null);
-      if (origSeq) app.project.activeSequence = origSeq;
+    var savedVerified = false;
+    if (ctx) {
+      var vaultSeq = _etFindSequenceByIdOrItem(ctx.vaultSeqId, { name: '_SwiftEdit_Color_Vault' });
+      if (vaultSeq) {
+        var found = _etFindVaultClipAtSlot(vaultSeq, ctx.slotIndex);
+        if (found && found.clip) {
+          savedVerified = true;
+          // Trim to 2s so long clips/ALs never spill into the next 10s slot
+          var slotSec = ctx.slotIndex * 10;
+          try {
+            if (Number(found.clip.end.seconds) > slotSec + 2.5) {
+              found.clip.end = _etMakeTime(slotSec + 2.0);
+            }
+          } catch (_) {}
+        }
+      }
+      if (ctx.origSeqId) {
+        var origSeq = _etFindSequenceByIdOrItem(ctx.origSeqId, null);
+        if (origSeq) _etActivateSequence(origSeq);
+      }
     }
     $.global._dsVaultSaveCtx = null;
-    return _etStringify({ ok: true });
+    return _etStringify({ ok: true, savedVerified: savedVerified });
   } catch (e) {
     return _etStringify({ ok: false, error: String(e) });
   }
@@ -4232,21 +4372,11 @@ function dowstreamVaultPrepareApply(optionsJson) {
       return _etStringify({ ok: true, useScalarFallback: true });
     }
 
-    var slotSec = slotIndex * 10;
-    var vTr = vaultSeq.videoTracks[0];
-    var vaultClip = null;
-    for (var c = 0; c < vTr.clips.numItems; c++) {
-      var cl = vTr.clips[c];
-      if (!cl) continue;
-      var cs = Number(cl.start.seconds) || 0;
-      if (cs >= slotSec - 0.5 && cs < slotSec + 9.5) {
-        vaultClip = cl;
-        break;
-      }
-    }
-    if (!vaultClip) {
+    var found = _etFindVaultClipAtSlot(vaultSeq, slotIndex);
+    if (!found || !found.clip) {
       return _etStringify({ ok: true, useScalarFallback: true });
     }
+    var vaultClip = found.clip;
 
     var minStartSec = 99999999;
     var maxEndSec = 0;
@@ -4269,9 +4399,10 @@ function dowstreamVaultPrepareApply(optionsJson) {
       dropAsAL: dropAsAL
     };
 
-    app.project.activeSequence = vaultSeq;
+    _etActivateSequence(vaultSeq);
     _etDeselectAllClips(vaultSeq);
     vaultClip.setSelected(true, true);
+    vaultSeq.setPlayerPosition(String(vaultClip.start.ticks));
 
     return _etStringify({
       ok: true,
@@ -4293,7 +4424,7 @@ function dowstreamVaultSelectTargetsForApply(optionsJson) {
 
     var seq = _etFindSequenceByIdOrItem(snapObj.seqId, null);
     if (!seq) return _etStringify({ ok: false, error: 'Kh\u00f4ng t\u00ecm th\u1ea5y Sequence g\u1ed1c.' });
-    app.project.activeSequence = seq;
+    _etActivateSequence(seq);
 
     if (dropAsAL) {
       var minTicks = _etMakeTime(snapObj.minStartSec).ticks;
@@ -4322,6 +4453,10 @@ function dowstreamVaultSelectTargetsForApply(optionsJson) {
       return _etStringify({ ok: true, targetTrackIdx: targetIdx });
     }
 
+    if (opts.clearExistingLumetri !== false) {
+      _etRemoveLumetriFromClips(seq, snapObj.snaps);
+    }
+
     _etDeselectAllClips(seq);
     for (var i = 0; i < snapObj.snaps.length; i++) {
       var s = snapObj.snaps[i];
@@ -4337,28 +4472,297 @@ function dowstreamVaultSelectTargetsForApply(optionsJson) {
 function dowstreamVaultFinishDropAL() {
   try {
     var snapObj = $.global._dsColorSyncSnapshot;
-    if (!snapObj) return _etStringify({ ok: true });
+    if (!snapObj) return _etStringify({ ok: true, dropped: false });
     var seq = _etFindSequenceByIdOrItem(snapObj.seqId, null) || (app.project && app.project.activeSequence);
-    if (seq && typeof snapObj.pastedTrackIdx === 'number') {
-      var tr = seq.videoTracks[snapObj.pastedTrackIdx];
-      if (tr) {
+    var dropped = false;
+    if (seq) {
+      for (var vt = seq.videoTracks.numTracks - 1; vt >= 0; vt--) {
+        var tr = seq.videoTracks[vt];
+        if (!tr) continue;
         for (var c = 0; c < tr.clips.numItems; c++) {
           var cl = tr.clips[c];
           if (!cl) continue;
-          if (Math.abs((Number(cl.start.seconds) || 0) - snapObj.minStartSec) < 0.1) {
-            if (_etIsAdjustmentLayerClip(cl)) {
-              cl.end = _etMakeTime(snapObj.maxEndSec);
-            }
+          if (Math.abs((Number(cl.start.seconds) || 0) - snapObj.minStartSec) < 0.12 && _etIsAdjustmentLayerClip(cl)) {
+            try { cl.end = _etMakeTime(snapObj.maxEndSec); } catch (_) {}
+            dropped = true;
             break;
           }
         }
+        if (dropped) break;
       }
     }
     $.global._dsColorSyncSnapshot = null;
-    return _etStringify({ ok: true });
+    return _etStringify({ ok: true, dropped: dropped });
   } catch (e) {
     return _etStringify({ ok: false, error: String(e) });
   }
 }
+
+/* =========================================================================
+ * 11. PRO EDITING UTILITIES: BATCH TRANSITIONS, IN/OUT, ENABLE/DISABLE,
+ *     COPY/PASTE MOTION, CINEMA LETTERBOX & EXPORT FRAME PNG
+ * ========================================================================= */
+function _etPad2(n) {
+  return n < 10 ? ('0' + n) : String(n);
+}
+
+function _etFramesToTimecode(frames) {
+  var f = Math.max(2, Math.min(120, Math.round(Number(frames) || 12)));
+  var sec = Math.floor(f / 25);
+  var rem = f % 25;
+  return '00;00;' + _etPad2(sec) + ';' + _etPad2(rem);
+}
+
+function dowstreamApplyBatchTransitions(optionsJson) {
+  try {
+    var seq = app.project && app.project.activeSequence;
+    if (!seq) return _etStringify({ ok: false, error: 'Ch\u01b0a m\u1edf Sequence.' });
+    var opts = _etParseJson(optionsJson);
+    var videoTrans = String(opts.videoTransition || 'Cross Dissolve');
+    var audioTrans = String(opts.audioTransition || 'Constant Power');
+    var targetKind = String(opts.kind || 'video'); // video | audio | both
+    var edge = String(opts.edge || 'both'); // start | end | both
+    var frames = Math.max(2, Math.min(90, Number(opts.frames) || 12));
+    var tc = _etFramesToTimecode(frames);
+
+    var qeSeq = _etEnsureQE();
+    if (!qeSeq) return _etStringify({ ok: false, error: 'Kh\u00f4ng kh\u1edfi t\u1ea1o \u0111\u01b0\u1ee3c QE DOM.' });
+
+    var appliedV = 0;
+    var appliedA = 0;
+
+    if (targetKind === 'video' || targetKind === 'both') {
+      var selV = _etGetSelectedClips(seq, 'video');
+      var vtObj = qe.project.getVideoTransitionByName ? qe.project.getVideoTransitionByName(videoTrans) : null;
+      if (vtObj && selV.length) {
+        for (var i = 0; i < selV.length; i++) {
+          var qItemV = _etGetQeTrackItem(qeSeq, false, selV[i].trackIndex, selV[i].clip.start.ticks);
+          if (!qItemV || !qItemV.addTransition) continue;
+          if (edge === 'start' || edge === 'both') {
+            try { qItemV.addTransition(vtObj, true, tc); appliedV++; } catch (_) {}
+          }
+          if (edge === 'end' || edge === 'both') {
+            try { qItemV.addTransition(vtObj, false, tc); appliedV++; } catch (_) {}
+          }
+        }
+      }
+    }
+
+    if (targetKind === 'audio' || targetKind === 'both') {
+      var selA = _etGetSelectedClips(seq, 'audio');
+      var atObj = qe.project.getAudioTransitionByName ? qe.project.getAudioTransitionByName(audioTrans) : null;
+      if (atObj && selA.length) {
+        for (var j = 0; j < selA.length; j++) {
+          var qItemA = _etGetQeTrackItem(qeSeq, true, selA[j].trackIndex, selA[j].clip.start.ticks);
+          if (!qItemA || !qItemA.addTransition) continue;
+          if (edge === 'start' || edge === 'both') {
+            try { qItemA.addTransition(atObj, true, tc); appliedA++; } catch (_) {}
+          }
+          if (edge === 'end' || edge === 'both') {
+            try { qItemA.addTransition(atObj, false, tc); appliedA++; } catch (_) {}
+          }
+        }
+      }
+    }
+
+    if (appliedV === 0 && appliedA === 0) {
+      return _etStringify({ ok: false, error: 'H\u00e3y ch\u1ecdn clip Video/Audio tr\u00ean Timeline tr\u01b0\u1edbc khi th\u00eam chuy\u1ec3n c\u1ea3nh.' });
+    }
+    return _etStringify({ ok: true, appliedVideo: appliedV, appliedAudio: appliedA, transition: targetKind === 'audio' ? audioTrans : videoTrans });
+  } catch (e) {
+    return _etStringify({ ok: false, error: String(e) });
+  }
+}
+
+function dowstreamSetInOutFromSelection() {
+  try {
+    var seq = app.project && app.project.activeSequence;
+    if (!seq) return _etStringify({ ok: false, error: 'Ch\u01b0a m\u1edf Sequence.' });
+    var selV = _etGetSelectedClips(seq, 'video');
+    var selA = _etGetSelectedClips(seq, 'audio');
+    var all = selV.concat(selA);
+    if (!all.length) return _etStringify({ ok: false, error: 'H\u00e3y ch\u1ecdn \u00edt nh\u1ea5t 1 clip \u0111\u1ec3 \u0111\u1eb7t v\u00f9ng In/Out.' });
+
+    var minStartSec = 99999999;
+    var maxEndSec = 0;
+    var minTicks = null;
+    var maxTicks = null;
+    for (var i = 0; i < all.length; i++) {
+      var cl = all[i].clip;
+      var s = Number(cl.start.seconds) || 0;
+      var e = Number(cl.end.seconds) || 0;
+      if (s < minStartSec) { minStartSec = s; minTicks = String(cl.start.ticks); }
+      if (e > maxEndSec) { maxEndSec = e; maxTicks = String(cl.end.ticks); }
+    }
+    if (minTicks !== null && maxTicks !== null) {
+      seq.setInPoint(minTicks);
+      seq.setOutPoint(maxTicks);
+      seq.setPlayerPosition(minTicks);
+    }
+    return _etStringify({
+      ok: true,
+      inSec: Number(minStartSec.toFixed(2)),
+      outSec: Number(maxEndSec.toFixed(2)),
+      durationSec: Number((maxEndSec - minStartSec).toFixed(2))
+    });
+  } catch (e) {
+    return _etStringify({ ok: false, error: String(e) });
+  }
+}
+
+function dowstreamToggleClipEnabled() {
+  try {
+    var seq = app.project && app.project.activeSequence;
+    if (!seq) return _etStringify({ ok: false, error: 'Ch\u01b0a m\u1edf Sequence.' });
+    var all = _etGetSelectedClips(seq, 'video').concat(_etGetSelectedClips(seq, 'audio'));
+    if (!all.length) return _etStringify({ ok: false, error: 'H\u00e3y ch\u1ecdn clip c\u1ea7n b\u1eadt/t\u1eaft.' });
+    var firstDisabled = Boolean(all[0].clip.disabled);
+    var nextDisabled = !firstDisabled;
+    for (var i = 0; i < all.length; i++) {
+      try { all[i].clip.disabled = nextDisabled; } catch (_) {}
+    }
+    return _etStringify({ ok: true, count: all.length, disabled: nextDisabled });
+  } catch (e) {
+    return _etStringify({ ok: false, error: String(e) });
+  }
+}
+
+function dowstreamCopyMotionParams() {
+  try {
+    var seq = app.project && app.project.activeSequence;
+    if (!seq) return _etStringify({ ok: false, error: 'Ch\u01b0a m\u1edf Sequence.' });
+    var sel = _etGetSelectedClips(seq, 'video');
+    if (!sel.length) return _etStringify({ ok: false, error: 'H\u00e3y ch\u1ecdn 1 clip m\u1eabu \u0111\u1ec3 copy Motion.' });
+
+    var clip = sel[0].clip;
+    var mot = _etFindComponent(clip, ['AE.ADBE Motion', 'ADBE Motion', 'Motion']);
+    if (!mot || !mot.properties) return _etStringify({ ok: false, error: 'Clip kh\u00f4ng c\u00f3 Motion.' });
+
+    var data = { clipName: clip.name || 'Clip', motionProps: [], cropProps: [] };
+    for (var p = 0; p < mot.properties.numItems; p++) {
+      var st = _etCapturePropState(mot.properties[p]);
+      if (st) data.motionProps.push({ idx: p, state: st });
+    }
+    var crop = _etFindComponent(clip, ['AE.ADBE Crop', 'ADBE Crop', 'Crop']);
+    if (crop && crop.properties) {
+      for (var q = 0; q < crop.properties.numItems; q++) {
+        var cs = _etCapturePropState(crop.properties[q]);
+        if (cs) data.cropProps.push({ idx: q, state: cs });
+      }
+    }
+    $.global._dsCopiedMotion = data;
+    return _etStringify({ ok: true, clipName: data.clipName, hasCrop: data.cropProps.length > 0 });
+  } catch (e) {
+    return _etStringify({ ok: false, error: String(e) });
+  }
+}
+
+function dowstreamPasteMotionParams() {
+  try {
+    var seq = app.project && app.project.activeSequence;
+    if (!seq) return _etStringify({ ok: false, error: 'Ch\u01b0a m\u1edf Sequence.' });
+    var data = $.global._dsCopiedMotion;
+    if (!data || !data.motionProps || !data.motionProps.length) {
+      return _etStringify({ ok: false, error: 'Ch\u01b0a copy Motion m\u1eabu n\u00e0o \u2014 h\u00e3y b\u1ea5m Copy Motion tr\u01b0\u1edbc.' });
+    }
+    var sel = _etGetSelectedClips(seq, 'video');
+    if (!sel.length) return _etStringify({ ok: false, error: 'H\u00e3y ch\u1ecdn c\u00e1c clip \u0111\u00edch \u0111\u1ec3 d\u00e1n Motion.' });
+
+    var qeSeq = data.cropProps.length ? _etEnsureQE() : null;
+    var applied = 0;
+    for (var i = 0; i < sel.length; i++) {
+      var clip = sel[i].clip;
+      var mot = _etFindComponent(clip, ['AE.ADBE Motion', 'ADBE Motion', 'Motion']);
+      if (mot && mot.properties) {
+        for (var p = 0; p < data.motionProps.length; p++) {
+          var mp = data.motionProps[p];
+          if (mp.idx < mot.properties.numItems) {
+            _etRestorePropState(mot.properties[mp.idx], mp.state);
+          }
+        }
+        applied++;
+      }
+      if (data.cropProps.length) {
+        var crop = _etAddEffectIfMissing(qeSeq, sel[i], ['AE.ADBE Crop', 'ADBE Crop', 'Crop'], 'Crop', false);
+        if (crop && crop.properties) {
+          for (var q = 0; q < data.cropProps.length; q++) {
+            var cp = data.cropProps[q];
+            if (cp.idx < crop.properties.numItems) {
+              _etRestorePropState(crop.properties[cp.idx], cp.state);
+            }
+          }
+        }
+      }
+    }
+    return _etStringify({ ok: true, applied: applied, fromName: data.clipName });
+  } catch (e) {
+    return _etStringify({ ok: false, error: String(e) });
+  }
+}
+
+function dowstreamApplyCinemaLetterbox(optionsJson) {
+  try {
+    var seq = app.project && app.project.activeSequence;
+    if (!seq) return _etStringify({ ok: false, error: 'Ch\u01b0a m\u1edf Sequence.' });
+    var opts = _etParseJson(optionsJson);
+    var ratio = Number(opts.ratio) || 2.35; // 2.35, 2.39, 2.0, or 0 to remove
+    var sel = _etGetSelectedClips(seq, 'video');
+    if (!sel.length) return _etStringify({ ok: false, error: 'H\u00e3y ch\u1ecdn c\u00e1c clip ho\u1eb7c Adjustment Layer c\u1ea7n th\u00eam khung \u0111i\u1ec7n \u1ea3nh.' });
+
+    var seqW = Number(seq.frameSizeHorizontal) || 1920;
+    var seqH = Number(seq.frameSizeVertical) || 1080;
+    var curRatio = seqW / seqH;
+    var cropPct = 0;
+    if (ratio > curRatio + 0.01) {
+      var targetH = seqW / ratio;
+      cropPct = Number(((((seqH - targetH) / 2) / seqH) * 100).toFixed(2));
+    }
+
+    var qeSeq = _etEnsureQE();
+    var count = 0;
+    for (var i = 0; i < sel.length; i++) {
+      var crop = _etAddEffectIfMissing(qeSeq, sel[i], ['AE.ADBE Crop', 'ADBE Crop', 'Crop'], 'Crop', false);
+      if (crop) {
+        var pt = _etFindProp(crop, ['Top']);
+        var pb = _etFindProp(crop, ['Bottom']);
+        if (pt) pt.setValue(cropPct, true);
+        if (pb) pb.setValue(cropPct, true);
+        count++;
+      }
+    }
+    return _etStringify({ ok: true, count: count, cropPct: cropPct, ratio: ratio });
+  } catch (e) {
+    return _etStringify({ ok: false, error: String(e) });
+  }
+}
+
+function dowstreamExportCurrentFramePNG(optionsJson) {
+  try {
+    var seq = app.project && app.project.activeSequence;
+    if (!seq) return _etStringify({ ok: false, error: 'Ch\u01b0a m\u1edf Sequence.' });
+    var opts = _etParseJson(optionsJson);
+    var outPath = String(opts.outputPath || '');
+    var importToBin = Boolean(opts.importToBin);
+    if (!outPath) return _etStringify({ ok: false, error: 'Thi\u1ebfu \u0111\u01b0\u1eddng d\u1eabn xu\u1ea5t \u1ea3nh PNG.' });
+
+    var qeSeq = _etEnsureQE();
+    if (!qeSeq || !qeSeq.exportFramePNG) {
+      return _etStringify({ ok: false, error: 'Phi\u00ean b\u1ea3n Premiere kh\u00f4ng h\u1ed7 tr\u1ee3 exportFramePNG.' });
+    }
+    var tc = qeSeq.CTI && qeSeq.CTI.timecode ? String(qeSeq.CTI.timecode) : '00:00:00:00';
+    qeSeq.exportFramePNG(tc, outPath);
+
+    if (importToBin) {
+      try {
+        var bin = _dsFindOrCreateBin('SwiftEdit Stills');
+        app.project.importFiles([outPath], true, bin, false);
+      } catch (_) {}
+    }
+    return _etStringify({ ok: true, outputPath: outPath, timecode: tc });
+  } catch (e) {
+    return _etStringify({ ok: false, error: String(e) });
+  }
+}
+
 
 

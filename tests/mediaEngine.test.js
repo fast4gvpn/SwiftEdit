@@ -885,4 +885,164 @@ test('Bin Finder penetrates Nests & cycles, Step Clip skips AL/overlays, Zoom +1
   assert.equal(ctx._etHasTimeRemapping(normalSpeedClip), false);
 });
 
+test('v2.2.0 Color Vault multi-track + openSequence + Pro Editing Utilities', () => {
+  const vm = require('node:vm');
+  const hostCode = fs.readFileSync(path.join(EXTENSION_ROOT, 'jsx', 'host.jsx'), 'utf8');
+  const ctx = {
+    $: { global: {} },
+    JSON: JSON, Math: Math, RegExp: RegExp, String: String, Number: Number, Boolean: Boolean,
+    Object: Object, Array: Array, Date: Date, Error: Error,
+    Time: function () { this.seconds = 0; this.ticks = '0'; },
+    app: {}
+  };
+  vm.runInNewContext(hostCode, ctx);
+
+  // 1. Verify Color Vault finds Adjustment Layer pasted on V5 (trackIndex 4), trims to 2s, and calls openSequence
+  const openedSeqs = [];
+  const vaultAL = {
+    name: 'Adjustment Layer',
+    start: { seconds: 10.0, ticks: '100' },
+    end: { seconds: 35.0, ticks: '350' },
+    isAdjustmentLayer: () => true,
+    setSelected: () => {},
+    projectItem: { nodeId: 'al-1', name: 'Adjustment Layer', isSequence: () => false, getMediaPath: () => '' },
+    components: { numItems: 0 }
+  };
+  const vaultSeq = {
+    sequenceID: 'seq-vault',
+    name: '_SwiftEdit_Color_Vault',
+    setPlayerPosition: () => {},
+    videoTracks: {
+      numTracks: 5,
+      0: { clips: { numItems: 0 } },
+      1: { clips: { numItems: 0 } },
+      2: { clips: { numItems: 0 } },
+      3: { clips: { numItems: 0 } },
+      4: { clips: { numItems: 1, 0: vaultAL } }
+    },
+    audioTracks: { numTracks: 0 }
+  };
+  const origSeq = {
+    sequenceID: 'seq-orig',
+    name: 'Main',
+    frameSizeHorizontal: 1920,
+    frameSizeVertical: 1080,
+    inSet: null,
+    outSet: null,
+    setInPoint: (t) => { origSeq.inSet = t; },
+    setOutPoint: (t) => { origSeq.outSet = t; },
+    setPlayerPosition: () => {},
+    videoTracks: { numTracks: 1, 0: { clips: { numItems: 0 } } },
+    audioTracks: { numTracks: 0 }
+  };
+  ctx.app = {
+    enableQE: () => {},
+    project: {
+      activeSequence: origSeq,
+      openSequence: (id) => { openedSeqs.push(id); },
+      sequences: { numItems: 2, 0: origSeq, 1: vaultSeq },
+      rootItem: { children: { numItems: 0 }, createBin: () => ({ children: { numItems: 0 } }) },
+      importFiles: () => {}
+    }
+  };
+
+  ctx.$.global._dsVaultSaveCtx = { origSeqId: 'seq-orig', vaultSeqId: 'seq-vault', slotIndex: 1, isAL: true };
+  const finSave = JSON.parse(ctx.dowstreamVaultFinishSave());
+  assert.equal(finSave.ok, true);
+  assert.equal(finSave.savedVerified, true, 'Must find saved AL on V5 inside Vault');
+  assert.equal(vaultAL.end.seconds, 12.0, 'Must trim long Vault clip to 2s');
+  assert.ok(openedSeqs.includes('seq-orig'), 'Must call app.project.openSequence when returning');
+
+  // 2. Verify Set In/Out & Toggle Enable/Disable
+  const cA = { name: 'A', start: { seconds: 2, ticks: '20' }, end: { seconds: 6, ticks: '60' }, isSelected: () => true, disabled: false, components: { numItems: 0 } };
+  const cB = { name: 'B', start: { seconds: 8, ticks: '80' }, end: { seconds: 15, ticks: '150' }, isSelected: () => true, disabled: false, components: { numItems: 0 } };
+  origSeq.videoTracks[0].clips = { numItems: 2, 0: cA, 1: cB };
+  const ioRes = JSON.parse(ctx.dowstreamSetInOutFromSelection());
+  assert.equal(ioRes.ok, true);
+  assert.equal(ioRes.inSec, 2);
+  assert.equal(ioRes.outSec, 15);
+  assert.equal(origSeq.inSet, '20');
+  assert.equal(origSeq.outSet, '150');
+
+  const togRes = JSON.parse(ctx.dowstreamToggleClipEnabled());
+  assert.equal(togRes.ok, true);
+  assert.equal(togRes.disabled, true);
+  assert.equal(cA.disabled, true);
+  assert.equal(cB.disabled, true);
+
+  // 3. Verify Copy/Paste Motion
+  let dstScale = 100;
+  cA.components = {
+    numItems: 1,
+    0: { matchName: 'AE.ADBE Motion', displayName: 'Motion', properties: { numItems: 1, 0: { displayName: 'Scale', isTimeVarying: () => false, getValue: () => 62.5 } } }
+  };
+  cB.components = {
+    numItems: 1,
+    0: { matchName: 'AE.ADBE Motion', displayName: 'Motion', properties: { numItems: 1, 0: { displayName: 'Scale', isTimeVarying: () => false, setTimeVarying: () => {}, setValue: (v) => { dstScale = v; } } } }
+  };
+  cB.isSelected = () => false;
+  const cmRes = JSON.parse(ctx.dowstreamCopyMotionParams());
+  assert.equal(cmRes.ok, true);
+  cA.isSelected = () => false;
+  cB.isSelected = () => true;
+  const pmRes = JSON.parse(ctx.dowstreamPasteMotionParams());
+  assert.equal(pmRes.ok, true);
+  assert.equal(dstScale, 62.5);
+
+  // 4. Verify Cinema Letterbox 2.35:1 on 1920x1080 (~12.16% Top & Bottom) & Export Frame PNG & Batch Transitions
+  let topCrop = 0;
+  let botCrop = 0;
+  cB.components = {
+    numItems: 1,
+    0: {
+      matchName: 'AE.ADBE Crop',
+      displayName: 'Crop',
+      properties: {
+        numItems: 2,
+        0: { displayName: 'Top', setValue: (v) => { topCrop = v; } },
+        1: { displayName: 'Bottom', setValue: (v) => { botCrop = v; } }
+      }
+    }
+  };
+  const addedTrans = [];
+  let exportedFrame = null;
+  ctx.qe = {
+    project: {
+      getActiveSequence: () => ({
+        CTI: { timecode: '00:01:02:03' },
+        exportFramePNG: (tc, fp) => { exportedFrame = { tc, fp }; },
+        getVideoTrackAt: () => ({
+          numItems: 1,
+          getItemAt: () => ({
+            start: { ticks: '80' },
+            addTransition: (tObj, isStart, tc) => { addedTrans.push({ name: tObj.name, isStart, tc }); }
+          })
+        })
+      }),
+      getVideoTransitionByName: (name) => ({ name })
+    }
+  };
+  const lbRes = JSON.parse(ctx.dowstreamApplyCinemaLetterbox(JSON.stringify({ ratio: 2.35 })));
+  assert.equal(lbRes.ok, true);
+  assert.ok(topCrop > 12.0 && topCrop < 12.3);
+  assert.equal(topCrop, botCrop);
+
+  const trRes = JSON.parse(ctx.dowstreamApplyBatchTransitions(JSON.stringify({ kind: 'video', videoTransition: 'Cross Dissolve', edge: 'both', frames: 12 })));
+  assert.equal(trRes.ok, true);
+  assert.equal(trRes.appliedVideo, 2);
+  assert.equal(addedTrans.length, 2);
+
+  const exRes = JSON.parse(ctx.dowstreamExportCurrentFramePNG(JSON.stringify({ outputPath: '/tmp/frame.png', importToBin: false })));
+  assert.equal(exRes.ok, true);
+  assert.deepEqual(exportedFrame, { tc: '00:01:02:03', fp: '/tmp/frame.png' });
+
+  // 5. Verify nativeClipboardBridge exports health check & uses physical key code 20
+  const bridge = require('../extension/js/nativeClipboardBridge');
+  assert.equal(typeof bridge.checkAutomationHealth, 'function');
+  const macScript = bridge.buildMacPremiereScript('  key code 20 using {shift down}');
+  assert.ok(macScript.includes('key code 20'));
+  assert.ok(!macScript.includes('keystroke "3"'));
+});
+
+
 
