@@ -1791,3 +1791,40 @@ html, body {
   border-radius: 6px;
   border: 1px solid var(--border-subtle);
 }
+
+/* Collapsible Tool Cards across all subtabs */
+.tool-card-header-wrap {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  cursor: pointer;
+  user-select: none;
+}
+
+.tool-card-header-wrap:hover {
+  opacity: 0.92;
+}
+
+.tool-card-chevron {
+  font-size: 11px;
+  color: var(--text-secondary);
+  margin-left: 6px;
+  flex-shrink: 0;
+  transition: transform 0.15s ease;
+}
+
+.tool-card.collapsed {
+  padding-top: 8px;
+  padding-bottom: 8px;
+  gap: 0;
+}
+
+.tool-card.collapsed > :not(.tool-card-header-wrap) {
+  display: none !important;
+}
+
+.tool-card.collapsed .tool-card-chevron {
+  transform: rotate(-90deg);
+}
+

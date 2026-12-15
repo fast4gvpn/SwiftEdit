@@ -1042,6 +1042,35 @@ test('v2.2.0 Color Vault multi-track + openSequence + Pro Editing Utilities', ()
   const macScript = bridge.buildMacPremiereScript('  key code 20 using {shift down}');
   assert.ok(macScript.includes('key code 20'));
   assert.ok(!macScript.includes('keystroke "3"'));
+
+  // 6. Verify Zoom In/Out on Slow-mo (83%) clip places keyframes at inPoint/speed .. (inPoint/speed + tlDur)
+  const slowKeyTimes = [];
+  const slowScaleProp = {
+    displayName: 'Scale',
+    getValue: () => 50,
+    setValue: () => {},
+    isTimeVarying: () => false,
+    setTimeVarying: () => {},
+    addKey: (t) => { slowKeyTimes.push(Number(t.seconds.toFixed(2))); },
+    setValueAtKey: () => {}
+  };
+  const slowClip = {
+    name: 'L7785.MP4 [83%]',
+    inPoint: { seconds: 20.0 },
+    outPoint: { seconds: 22.49 },
+    start: { seconds: 100.0 },
+    end: { seconds: 103.0 },
+    getSpeed: () => 0.83,
+    isSelected: () => true,
+    components: {
+      numItems: 1,
+      0: { matchName: 'AE.ADBE Motion', displayName: 'Motion', properties: { numItems: 1, 0: slowScaleProp } }
+    }
+  };
+  origSeq.videoTracks[0].clips = { numItems: 1, 0: slowClip };
+  const szRes = JSON.parse(ctx.dowstreamApplyZoom(JSON.stringify({ mode: 'full', direction: 'out', amountPct: 10, keyStyle: 'two' })));
+  assert.equal(szRes.ok, true);
+  assert.deepEqual(slowKeyTimes, [24.1, 27.1], 'Slow-mo 83% keyframes must use speed-scaled time (20/0.83=24.10 .. +3.0=27.10)');
 });
 
 

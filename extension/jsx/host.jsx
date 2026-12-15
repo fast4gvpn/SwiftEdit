@@ -503,27 +503,29 @@ function dowstreamApplyZoom(optionsJson) {
 
       var inSec = Number(clip.inPoint.seconds);
       var outSec = Number(clip.outPoint.seconds);
+      var tlDur = Math.max(0.04, (Number(clip.end.seconds) || 0) - (Number(clip.start.seconds) || 0));
       if (isNaN(inSec) || isNaN(outSec) || outSec <= inSec) {
         inSec = 0;
-        outSec = Math.max(0.04, Number(clip.end.seconds) - Number(clip.start.seconds));
+        outSec = tlDur;
       }
 
       var speed = 1;
       try {
         if (clip.getSpeed) {
-          var sp = Number(clip.getSpeed());
-          if (sp > 0 && !isNaN(sp)) speed = sp;
+          var sp = Math.abs(Number(clip.getSpeed()));
+          if (sp > 0.001 && !isNaN(sp)) speed = sp;
         }
       } catch (_spErr) {}
-      var durMedia = durSec * speed;
 
-      var tStart = inSec;
-      var tEnd = outSec;
+      // On speed-changed (slow-mo / fast) clips, Premiere's ComponentParam keyframe timeline runs in speed-scaled time:
+      // start = inPoint / speed, end = start + timelineDuration (== outPoint / speed).
+      var tStart = inSec / speed;
+      var tEnd = tStart + tlDur;
 
       if (mode === 'start') {
-        tEnd = Math.min(outSec, inSec + durMedia);
+        tEnd = Math.min(tEnd, tStart + durSec);
       } else if (mode === 'end') {
-        tStart = Math.max(inSec, outSec - durMedia);
+        tStart = Math.max(tStart, tEnd - durSec);
       }
 
       var sFrom = direction === 'in' ? baseScale : targetScale;
@@ -977,49 +979,120 @@ function dowstreamApplyVerticalBlurFill(optionsJson) {
     if (!selected.length) return _etStringify({ ok: false, error: 'H\u00e3y ch\u1ecdn clip d\u1ecdc / 4:3 c\u1ea7n l\u00e0m n\u1ec1n Blur 2 b\u00ean.' });
 
     var qeSeq = _etEnsureQE();
+    var seqW = Number(seq.frameSizeHorizontal) || 1920;
+    var seqH = Number(seq.frameSizeVertical) || 1080;
     var processed = 0;
 
-    for (var i = 0; i < selected.length; i++) {
-      var entry = selected[i];
-      var clip = entry.clip;
-      if (!clip.projectItem) continue;
-
-      var upperIdx = entry.trackIndex + 1;
-      if (upperIdx >= seq.videoTracks.numTracks) {
-        return _etStringify({
-          ok: false,
-          error: 'H\u00e3y th\u00eam \u00edt nh\u1ea5t 1 Video Track tr\u1ed1ng ph\u00eda tr\u00ean clip \u0111\u1ec3 \u0111\u1eb7t l\u1edbp ch\u00ednh.'
-        });
+    // Protect audio tracks so overwriteClip never overwrites audio or spawns extra A7/A8 tracks
+    var prevALocked = [];
+    var scratchAIdx = -1;
+    for (var at = 0; at < seq.audioTracks.numTracks; at++) {
+      var aTr = seq.audioTracks[at];
+      prevALocked.push(aTr.isLocked ? (aTr.isLocked() ? 1 : 0) : 0);
+      if (scratchAIdx < 0 && aTr.clips.numItems === 0) {
+        scratchAIdx = at;
+        if (aTr.setLocked) { try { aTr.setLocked(0); } catch (_) {} }
+      } else if (aTr.setLocked) {
+        try { aTr.setLocked(1); } catch (_) {}
       }
+    }
 
-      var origIn = clip.inPoint;
-      var origOut = clip.outPoint;
-      var startTicks = clip.start;
+    try {
+      for (var i = 0; i < selected.length; i++) {
+        var entry = selected[i];
+        var clip = entry.clip;
+        if (!clip || !clip.projectItem) continue;
 
-      // Place clean foreground copy onto upper track matching exact In/Out
-      clip.projectItem.setInPoint(origIn, 4);
-      clip.projectItem.setOutPoint(origOut, 4);
-      seq.videoTracks[upperIdx].overwriteClip(clip.projectItem, startTicks);
+        var upperIdx = entry.trackIndex + 1;
+        if (upperIdx >= seq.videoTracks.numTracks) {
+          return _etStringify({
+            ok: false,
+            error: 'H\u00e3y th\u00eam \u00edt nh\u1ea5t 1 Video Track tr\u1ed1ng ph\u00eda tr\u00ean clip \u0111\u1ec3 \u0111\u1eb7t l\u1edbp ch\u00ednh.'
+          });
+        }
 
-      // Scale & blur the original bottom clip as background fill
-      var motion = _etFindComponent(clip, ['AE.ADBE Motion', 'ADBE Motion', 'Motion']);
-      if (motion) {
-        var scaleProp = _etFindProp(motion, ['Scale']);
-        if (scaleProp) {
-          var curScale = Number(scaleProp.getValue()) || 100;
-          scaleProp.setValue(Math.max(185, curScale * 1.85), true);
+        var dim = _etGetClipResolution(clip, seqW, seqH);
+        var fitScale = Math.min(seqW / dim.w, seqH / dim.h) * 100;
+        var fillScale = Math.max(seqW / dim.w, seqH / dim.h) * 100;
+        if (Math.abs(fillScale - fitScale) < 1.0) {
+          // Clip already matches sequence aspect ratio: zoom blurred bg slightly & shrink fg slightly to show blurred sides
+          fillScale = fillScale * 1.15;
+          fitScale = fitScale * 0.85;
+        }
+
+        var pItem = clip.projectItem;
+        var origInTicks = String(clip.inPoint.ticks);
+        var origOutTicks = String(clip.outPoint.ticks);
+        var startTicks = String(clip.start.ticks);
+        var origEndSec = Number(clip.end.seconds);
+
+        if (pItem.setInPoint && pItem.setOutPoint) {
+          try {
+            pItem.setInPoint(origInTicks, 4);
+            pItem.setOutPoint(origOutTicks, 4);
+          } catch (_io1) {
+            try {
+              pItem.setInPoint(clip.inPoint, 4);
+              pItem.setOutPoint(clip.outPoint, 4);
+            } catch (_io2) {}
+          }
+        }
+
+        var upperTrack = seq.videoTracks[upperIdx];
+        upperTrack.overwriteClip(pItem, startTicks);
+
+        // Clean up any unwanted audio spawned onto scratch/new audio track
+        for (var sa = 0; sa < seq.audioTracks.numTracks; sa++) {
+          if (sa !== scratchAIdx && sa < prevALocked.length) continue;
+          var saTr = seq.audioTracks[sa];
+          for (var sac = saTr.clips.numItems - 1; sac >= 0; sac--) {
+            var saCl = saTr.clips[sac];
+            if (saCl && saCl.projectItem && saCl.projectItem.nodeId === pItem.nodeId &&
+                Math.abs((Number(saCl.start.seconds) || 0) - (Number(clip.start.seconds) || 0)) < 0.05) {
+              try { saCl.remove(false, false); } catch (_) {}
+            }
+          }
+        }
+
+        // Trim exact duration and set clean foreground fitScale on upper clip
+        for (var uc = 0; uc < upperTrack.clips.numItems; uc++) {
+          var fgClip = upperTrack.clips[uc];
+          if (fgClip && String(fgClip.start.ticks) === startTicks) {
+            try { fgClip.end = _etMakeTime(origEndSec); } catch (_) {}
+            var fgMot = _etFindComponent(fgClip, ['AE.ADBE Motion', 'ADBE Motion', 'Motion']);
+            if (fgMot) {
+              var fgScaleProp = _etFindProp(fgMot, ['Scale']);
+              if (fgScaleProp) fgScaleProp.setValue(Number(fitScale.toFixed(2)), true);
+            }
+            break;
+          }
+        }
+
+        // Scale to fill & blur the original bottom clip as background
+        var motion = _etFindComponent(clip, ['AE.ADBE Motion', 'ADBE Motion', 'Motion']);
+        if (motion) {
+          var scaleProp = _etFindProp(motion, ['Scale']);
+          if (scaleProp) {
+            scaleProp.setValue(Number((fillScale * 1.04).toFixed(2)), true);
+          }
+        }
+
+        var blurNames = ['AE.ADBE Gaussian Blur 2', 'ADBE Gaussian Blur 2', 'Gaussian Blur'];
+        var blurComp = _etAddEffectIfMissing(qeSeq, entry, blurNames, 'Gaussian Blur', false);
+        if (blurComp) {
+          var pBlur = _etFindProp(blurComp, ['Blurriness']);
+          var pEdge = _etFindProp(blurComp, ['Repeat Edge Pixels']);
+          if (pBlur) pBlur.setValue(blurVal, true);
+          if (pEdge) pEdge.setValue(true, true);
+        }
+        processed++;
+      }
+    } finally {
+      for (var at2 = 0; at2 < prevALocked.length; at2++) {
+        if (seq.audioTracks[at2].setLocked) {
+          try { seq.audioTracks[at2].setLocked(prevALocked[at2]); } catch (_) {}
         }
       }
-
-      var blurNames = ['AE.ADBE Gaussian Blur 2', 'ADBE Gaussian Blur 2', 'Gaussian Blur'];
-      var blurComp = _etAddEffectIfMissing(qeSeq, entry, blurNames, 'Gaussian Blur', false);
-      if (blurComp) {
-        var pBlur = _etFindProp(blurComp, ['Blurriness']);
-        var pEdge = _etFindProp(blurComp, ['Repeat Edge Pixels']);
-        if (pBlur) pBlur.setValue(blurVal, true);
-        if (pEdge) pEdge.setValue(true, true);
-      }
-      processed++;
     }
 
     return _etStringify({ ok: true, processed: processed });

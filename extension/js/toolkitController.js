@@ -62,32 +62,81 @@
 
   function startNativeHotkeyDaemon() {
     var badge = $('hotkeyDaemonBadge');
+    if (!badge) return;
     if (!appBridge.isCEP || !childProcess || !nodePath) {
       badge.textContent = 'Simulator Mode (Test phím ngay trên web)';
       return;
     }
     try {
-      var isWin = process.platform === 'win32';
+      var nodeProc = (typeof process !== 'undefined' && process) || (window.cep_node && window.cep_node.process) || { platform: 'darwin' };
+      var isWin = nodeProc.platform === 'win32';
       var binName = isWin ? 'dowstream-hotkey.exe' : 'dowstream-hotkey';
       var helperPath = nodePath.join(appBridge.getExtensionRoot(), 'binaries', binName);
       var fs = appBridge.nodeRequire('fs');
       if (!fs.existsSync(helperPath)) {
-        badge.textContent = 'Chưa có binary hotkey (' + binName + ')';
+        badge.textContent = '⚠️ Chưa có binary hotkey (' + binName + ')';
         return;
       }
+
+      var spawned = false;
       var spawnHelper = function () {
-        hotkeyDaemonProc = childProcess.spawn(helperPath, [], {
-          detached: false,
-          stdio: 'ignore',
-          windowsHide: true
-        });
-        badge.textContent = '🟢 Đang chạy ngầm cho Premiere';
+        if (spawned) return;
+        spawned = true;
+        try {
+          if (hotkeyDaemonProc) {
+            try { hotkeyDaemonProc.kill('SIGTERM'); } catch (_) {}
+            hotkeyDaemonProc = null;
+          }
+          hotkeyDaemonProc = childProcess.spawn(helperPath, [], {
+            detached: false,
+            stdio: ['ignore', 'pipe', 'pipe'],
+            windowsHide: true
+          });
+          var errBuf = '';
+          if (hotkeyDaemonProc.stderr) {
+            hotkeyDaemonProc.stderr.on('data', function (chunk) {
+              errBuf += String(chunk || '');
+              if (/accessibility|trusted|assistive|permission/i.test(errBuf)) {
+                badge.textContent = '⚠️ Cần cấp quyền Accessibility cho dowstream-hotkey';
+              }
+            });
+          }
+          hotkeyDaemonProc.on('error', function (err) {
+            badge.textContent = '❌ Lỗi chạy Hotkey Helper: ' + (err && err.message ? err.message : 'unknown');
+          });
+          hotkeyDaemonProc.on('exit', function (code) {
+            if (code && code !== 0 && badge.textContent.indexOf('Accessibility') === -1) {
+              badge.textContent = '⚠️ Hotkey Helper dừng (mã ' + code + ') — bấm để chạy lại';
+            }
+          });
+          badge.textContent = '🟢 Đang chạy ngầm cho Premiere';
+        } catch (spErr) {
+          badge.textContent = '❌ Không khởi động được Hotkey Helper: ' + (spErr && spErr.message ? spErr.message : '');
+        }
       };
-      // Kill any stale helper from previous CEP reload before spawning clean instance
+
+      // Guarantee spawn even if pkill/taskkill hangs or is unavailable in CEP PATH
+      var fallbackTimer = setTimeout(spawnHelper, 900);
+      var afterKill = function () {
+        clearTimeout(fallbackTimer);
+        spawnHelper();
+      };
+
       if (isWin) {
-        childProcess.execFile('taskkill', ['/F', '/IM', binName], { windowsHide: true }, spawnHelper);
+        childProcess.execFile('taskkill', ['/F', '/IM', binName], { windowsHide: true, timeout: 1200 }, afterKill);
       } else {
-        childProcess.execFile('pkill', ['-f', 'dowstream-hotkey'], spawnHelper);
+        // Use -x (exact process name), NEVER -f (which matches pkill's own command line!)
+        childProcess.execFile('/usr/bin/pkill', ['-x', 'dowstream-hotkey'], { timeout: 1200 }, afterKill);
+      }
+
+      if (!badge._dsBoundRestart) {
+        badge._dsBoundRestart = true;
+        badge.style.cursor = 'pointer';
+        badge.title = 'Bấm để khởi động lại Hotkey Helper';
+        badge.addEventListener('click', function () {
+          badge.textContent = '⏳ Đang khởi động lại...';
+          startNativeHotkeyDaemon();
+        });
       }
 
       window.addEventListener('beforeunload', function () {
@@ -95,8 +144,8 @@
           try { hotkeyDaemonProc.kill('SIGTERM'); } catch (_) {}
         }
       });
-    } catch (_) {
-      badge.textContent = 'Lỗi khởi tạo Hotkey Helper';
+    } catch (e) {
+      badge.textContent = '❌ Lỗi khởi tạo Hotkey Helper: ' + (e && e.message ? e.message : '');
     }
   }
 
@@ -4007,20 +4056,87 @@
     updateAudioAiStatusUI();
   }
 
+  function initCollapsibleToolCards() {
+    var STORAGE_KEY = 'swiftedit.collapsedCards.v1';
+    var savedMap = {};
+    try { savedMap = JSON.parse(localStorage.getItem(STORAGE_KEY) || '{}') || {}; } catch (_) { savedMap = {}; }
+
+    var saveMap = function () {
+      try { localStorage.setItem(STORAGE_KEY, JSON.stringify(savedMap)); } catch (_) {}
+    };
+
+    var cards = document.querySelectorAll('#tab-toolkit .tool-card');
+    cards.forEach(function (card, idx) {
+      if (!card || card.tagName === 'DETAILS') return;
+      var header = card.firstElementChild;
+      if (!header) return;
+      if (!header.classList.contains('tool-card-title') && !header.classList.contains('jobs-queue-header')) return;
+
+      var titleText = (header.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 48);
+      var pane = card.closest('.toolkit-pane');
+      var cardId = (pane ? pane.id : 'pane') + '::' + idx + '::' + titleText;
+      card.setAttribute('data-card-key', cardId);
+
+      header.classList.add('tool-card-header-wrap');
+      var chev = document.createElement('span');
+      chev.className = 'tool-card-chevron';
+      chev.textContent = '▾';
+      header.appendChild(chev);
+
+      if (savedMap[cardId]) {
+        card.classList.add('collapsed');
+      }
+
+      header.addEventListener('click', function (e) {
+        if (e.target.closest('button, input, select, a, label')) return;
+        var isNowCollapsed = card.classList.toggle('collapsed');
+        savedMap[cardId] = isNowCollapsed;
+        saveMap();
+      });
+    });
+
+    var toggleAllBtn = $('toggleAllCardsBtn');
+    if (toggleAllBtn) {
+      toggleAllBtn.addEventListener('click', function () {
+        var activePane = document.querySelector('#tab-toolkit .toolkit-pane.active');
+        if (!activePane) return;
+        var paneCards = activePane.querySelectorAll('.tool-card[data-card-key]');
+        if (!paneCards.length) return;
+        var anyOpen = false;
+        paneCards.forEach(function (c) {
+          if (!c.classList.contains('collapsed')) anyOpen = true;
+        });
+        paneCards.forEach(function (c) {
+          var k = c.getAttribute('data-card-key');
+          if (anyOpen) {
+            c.classList.add('collapsed');
+            savedMap[k] = true;
+          } else {
+            c.classList.remove('collapsed');
+            savedMap[k] = false;
+          }
+        });
+        saveMap();
+        toggleAllBtn.textContent = anyOpen ? '▸ Mở hết' : '▾ Thu gọn hết';
+      });
+    }
+  }
+
   document.addEventListener('DOMContentLoaded', function () {
     appBridge = window.DowStreamApp;
     if (!appBridge) return;
-    initNodeModules();
-    tkState.maskTemplatePath = localStorage.getItem(MASK_TPL_KEY) || '';
-    $('maskTemplateInput').value = tkState.maskTemplatePath;
-    if ($('mogrtPathInput')) {
-      $('mogrtPathInput').value = localStorage.getItem(MOGRT_TPL_KEY) || '';
-    }
-    loadColorSlots();
-    refreshHotkeysList();
-    bindToolkitEvents();
-    initEaseFlowUI();
-    initAudioAiTab();
-    startNativeHotkeyDaemon();
+    try { initNodeModules(); } catch (e) { console.error(e); }
+    try {
+      tkState.maskTemplatePath = localStorage.getItem(MASK_TPL_KEY) || '';
+      if ($('maskTemplateInput')) $('maskTemplateInput').value = tkState.maskTemplatePath;
+      if ($('mogrtPathInput')) $('mogrtPathInput').value = localStorage.getItem(MOGRT_TPL_KEY) || '';
+    } catch (_) {}
+    try { loadColorSlots(); } catch (e) { console.error(e); }
+    try { refreshHotkeysList(); } catch (e) { console.error(e); }
+    try { bindToolkitEvents(); } catch (e) { console.error(e); }
+    try { initEaseFlowUI(); } catch (e) { console.error(e); }
+    try { initAudioAiTab(); } catch (e) { console.error(e); }
+    try { initCollapsibleToolCards(); } catch (e) { console.error(e); }
+    try { startNativeHotkeyDaemon(); } catch (e) { console.error(e); }
   });
 })();
