@@ -1334,9 +1334,8 @@ function _etHasTimeRemapping(clip, seq) {
       }
     }
 
-    // 3. Authoritative fallback: Premiere DOM hides Time Remapping from clip.components,
-    //    so export FCP XML and inspect <effectid>timeremap</effectid> directly!
-    if (seq && _etDetectTimeRemapViaXml(seq, clip)) return true;
+    // Note: Do NOT run seq.exportAsFinalCutProXML() here - on large timelines it freezes Premiere for 5-15s per click!
+    // Fast checks above handle speed!=1, reverse, duration mismatch, and Time Remapping component in <1ms.
   } catch (_trErr) {}
   return false;
 }
@@ -2435,32 +2434,125 @@ function dowstreamFindBinSelectionOnTimeline() {
  * 9. SILENCE JUMP-CUT, VOICE CLEANUP, LOWER THIRD / MOGRT, SCALE CHECK,
  *    AUTO LOUDNESS, RESTORE AUDIO FROM CUT VIDEO CLIPS
  * ========================================================================= */
-function dowstreamGetSelectedClipForSilence() {
+function _etGetSequenceInOutRange(seq) {
+  var inSec = -1;
+  var outSec = -1;
+  try {
+    if (seq.getInPointAsTime) {
+      var it = seq.getInPointAsTime();
+      if (it && typeof it.seconds === 'number' && it.seconds >= 0) inSec = Number(it.seconds);
+    }
+    if (seq.getOutPointAsTime) {
+      var ot = seq.getOutPointAsTime();
+      if (ot && typeof ot.seconds === 'number' && ot.seconds > 0) outSec = Number(ot.seconds);
+    }
+  } catch (_) {}
+  if (outSec <= inSec || outSec <= 0) return null;
+  return { inSec: inSec, outSec: outSec };
+}
+
+function dowstreamGetSelectedClipForSilence(optionsJson) {
   try {
     var seq = app.project && app.project.activeSequence;
     if (!seq) return _etStringify({ ok: false, error: 'Ch\u01b0a m\u1edf Sequence.' });
 
-    var selA = _etGetSelectedClips(seq, 'audio');
-    var selV = _etGetSelectedClips(seq, 'video');
-    var entry = selA.length ? selA[0] : (selV.length ? selV[0] : null);
-    if (!entry || !entry.clip || !entry.clip.projectItem) {
-      return _etStringify({ ok: false, error: 'H\u00e3y ch\u1ecdn 1 clip tho\u1ea1i (Audio ho\u1eb7c Video) tr\u00ean Timeline.' });
+    var opts = _etParseJson(optionsJson);
+    var scope = String(opts.scope || 'selected'); // selected | inout
+    var entries = [];
+
+    var ioRange = null;
+    if (scope === 'inout') {
+      ioRange = _etGetSequenceInOutRange(seq);
+      if (!ioRange) {
+        return _etStringify({ ok: false, error: 'Ch\u01b0a \u0111\u1eb7t v\u00f9ng In/Out tr\u00ean Timeline (b\u1ea5m I v\u00e0 O \u0111\u1ec3 ch\u1ecdn v\u00f9ng).' });
+      }
+      var selA0 = _etGetSelectedClips(seq, 'audio');
+      var targetTrackIdx = selA0.length ? selA0[0].trackIndex : 0;
+      if (targetTrackIdx < seq.audioTracks.numTracks) {
+        var tr = seq.audioTracks[targetTrackIdx];
+        for (var c = 0; c < tr.clips.numItems; c++) {
+          var cl = tr.clips[c];
+          if (!cl || !cl.projectItem) continue;
+          if (Number(cl.end.seconds) > ioRange.inSec + 0.02 && Number(cl.start.seconds) < ioRange.outSec - 0.02) {
+            entries.push({ clip: cl, trackIndex: targetTrackIdx, isAudio: true });
+          }
+        }
+      }
+      if (!entries.length && !selA0.length) {
+        for (var atFallback = 0; atFallback < seq.audioTracks.numTracks; atFallback++) {
+          if (atFallback === targetTrackIdx) continue;
+          var trFb = seq.audioTracks[atFallback];
+          for (var cFb = 0; cFb < trFb.clips.numItems; cFb++) {
+            var clFb = trFb.clips[cFb];
+            if (!clFb || !clFb.projectItem) continue;
+            if (Number(clFb.end.seconds) > ioRange.inSec + 0.02 && Number(clFb.start.seconds) < ioRange.outSec - 0.02) {
+              entries.push({ clip: clFb, trackIndex: atFallback, isAudio: true });
+            }
+          }
+          if (entries.length) {
+            targetTrackIdx = atFallback;
+            break;
+          }
+        }
+      }
+      if (!entries.length) {
+        return _etStringify({ ok: false, error: 'Kh\u00f4ng c\u00f3 clip Audio n\u00e0o n\u1eb1m trong v\u00f9ng In/Out tr\u00ean A' + (targetTrackIdx + 1) + '.' });
+      }
+    } else {
+      var selA = _etGetSelectedClips(seq, 'audio');
+      var selV = _etGetSelectedClips(seq, 'video');
+      if (selA.length) {
+        for (var i = 0; i < selA.length; i++) entries.push({ clip: selA[i].clip, trackIndex: selA[i].trackIndex, isAudio: true });
+      } else if (selV.length) {
+        for (var j = 0; j < selV.length; j++) entries.push({ clip: selV[j].clip, trackIndex: selV[j].trackIndex, isAudio: false });
+      }
+      if (!entries.length) {
+        return _etStringify({ ok: false, error: 'H\u00e3y ch\u1ecdn \u00edt nh\u1ea5t 1 clip tho\u1ea1i (Audio ho\u1eb7c Video) tr\u00ean Timeline.' });
+      }
     }
-    var clip = entry.clip;
-    var mediaPath = clip.projectItem.getMediaPath ? clip.projectItem.getMediaPath() : '';
-    if (!mediaPath) {
+
+    var clips = [];
+    for (var k = 0; k < entries.length; k++) {
+      var clip = entries[k].clip;
+      var mediaPath = (clip.projectItem && clip.projectItem.getMediaPath) ? clip.projectItem.getMediaPath() : '';
+      if (!mediaPath) continue;
+      var rawStart = Number(clip.start.seconds);
+      var rawEnd = Number(clip.end.seconds);
+      var rawIn = Number(clip.inPoint.seconds);
+      var rawOut = Number(clip.outPoint.seconds);
+      var effStart = ioRange ? Math.max(rawStart, ioRange.inSec) : rawStart;
+      var effEnd = ioRange ? Math.min(rawEnd, ioRange.outSec) : rawEnd;
+      if (effEnd <= effStart + 0.05) continue;
+      var effIn = rawIn + (effStart - rawStart);
+      var effOut = Math.max(effIn + 0.05, rawOut - (rawEnd - effEnd));
+      clips.push({
+        name: clip.name,
+        filePath: mediaPath,
+        isAudio: entries[k].isAudio,
+        trackIndex: entries[k].trackIndex,
+        clipStartSec: effStart,
+        clipEndSec: effEnd,
+        inPointSec: effIn,
+        outPointSec: effOut
+      });
+    }
+    if (!clips.length) {
       return _etStringify({ ok: false, error: 'Clip \u0111ang ch\u1ecdn kh\u00f4ng c\u00f3 file media g\u1ed1c tr\u00ean \u1ed5 \u0111\u0129a.' });
     }
+    // Sort right-to-left so ripple delete on later clips never shifts earlier clips
+    clips.sort(function (a, b) { return b.clipStartSec - a.clipStartSec; });
+    var first = clips[0];
     return _etStringify({
       ok: true,
-      name: clip.name,
-      filePath: mediaPath,
-      isAudio: selA.length > 0,
-      trackIndex: entry.trackIndex,
-      clipStartSec: Number(clip.start.seconds),
-      clipEndSec: Number(clip.end.seconds),
-      inPointSec: Number(clip.inPoint.seconds),
-      outPointSec: Number(clip.outPoint.seconds)
+      clips: clips,
+      name: first.name,
+      filePath: first.filePath,
+      isAudio: first.isAudio,
+      trackIndex: first.trackIndex,
+      clipStartSec: first.clipStartSec,
+      clipEndSec: first.clipEndSec,
+      inPointSec: first.inPointSec,
+      outPointSec: first.outPointSec
     });
   } catch (e) {
     return _etStringify({ ok: false, error: String(e) });
@@ -2514,7 +2606,7 @@ function dowstreamApplyJumpCutSegments(optionsJson) {
       var tr0 = trackList[trackIndex];
       for (var c0 = 0; c0 < tr0.clips.numItems; c0++) {
         var cl0 = tr0.clips[c0];
-        if (cl0 && Math.abs(Number(cl0.start.seconds) - clipStartSec) < 0.03) {
+        if (cl0 && Number(cl0.start.seconds) <= clipStartSec + 0.03 && Number(cl0.end.seconds) >= clipEndSec - 0.03) {
           targetClip = cl0;
           break;
         }
@@ -2558,10 +2650,13 @@ function dowstreamApplyJumpCutSegments(optionsJson) {
     }
 
     // Cut all boundaries (in reverse time order to keep track indices stable)
+    // Compare against the actual clip boundaries so In/Out sub-ranges razor cleanly at In and Out!
+    var rawClipStart = targetClip ? Number(targetClip.start.seconds) : clipStartSec;
+    var rawClipEnd = targetClip ? Number(targetClip.end.seconds) : clipEndSec;
     var cutPoints = [];
     for (var s = 0; s < silences.length; s++) {
-      if (silences[s].start > clipStartSec + 0.03) cutPoints.push(silences[s].start);
-      if (silences[s].end < clipEndSec - 0.03) cutPoints.push(silences[s].end);
+      if (silences[s].start > rawClipStart + 0.03) cutPoints.push(silences[s].start);
+      if (silences[s].end < rawClipEnd - 0.03) cutPoints.push(silences[s].end);
     }
     cutPoints.sort(function (a, b) { return b - a; });
 
@@ -2888,29 +2983,61 @@ function dowstreamFillFrameNow(optionsJson) {
   }
 }
 
-function dowstreamGetTrackClipsMedia(trackNumber) {
+function dowstreamGetTrackClipsMedia(optionsJsonOrTrackNum) {
   try {
     var seq = app.project && app.project.activeSequence;
     if (!seq) return _etStringify({ ok: false, error: 'Ch\u01b0a m\u1edf Sequence.' });
 
-    var idx = Math.max(0, (Number(trackNumber) || 1) - 1);
+    var opts = (typeof optionsJsonOrTrackNum === 'string' && optionsJsonOrTrackNum.indexOf('{') === 0)
+      ? _etParseJson(optionsJsonOrTrackNum)
+      : { trackNumber: Number(optionsJsonOrTrackNum) || 1, scope: 'track' };
+    var scope = String(opts.scope || 'track'); // selected | inout | track
+    var idx = Math.max(0, (Number(opts.trackNumber) || 1) - 1);
+    var io = scope === 'inout' ? _etGetSequenceInOutRange(seq) : null;
+    if (scope === 'inout' && !io) {
+      return _etStringify({ ok: false, error: 'Ch\u01b0a \u0111\u1eb7t v\u00f9ng In/Out tr\u00ean Timeline (b\u1ea5m I v\u00e0 O \u0111\u1ec3 ch\u1ecdn v\u00f9ng).' });
+    }
+
+    var items = [];
+    if (scope === 'selected') {
+      for (var t = 0; t < seq.audioTracks.numTracks; t++) {
+        var trSel = seq.audioTracks[t];
+        for (var cs = 0; cs < trSel.clips.numItems; cs++) {
+          var clSel = trSel.clips[cs];
+          if (!clSel || !(clSel.isSelected && clSel.isSelected())) continue;
+          items.push({
+            trackIndex: t,
+            clipIndex: cs,
+            key: t + ':' + cs,
+            name: clSel.name,
+            filePath: (clSel.projectItem && clSel.projectItem.getMediaPath) ? clSel.projectItem.getMediaPath() : '',
+            inPointSec: Number(clSel.inPoint.seconds),
+            outPointSec: Number(clSel.outPoint.seconds)
+          });
+        }
+      }
+      return _etStringify({ ok: true, trackIndex: idx, scope: scope, clips: items });
+    }
+
     if (idx >= seq.audioTracks.numTracks) {
       return _etStringify({ ok: false, error: 'Kh\u00f4ng t\u00ecm th\u1ea5y Track A' + (idx + 1) });
     }
     var tr = seq.audioTracks[idx];
-    var items = [];
     for (var c = 0; c < tr.clips.numItems; c++) {
       var cl = tr.clips[c];
       if (!cl) continue;
+      if (io && (Number(cl.end.seconds) <= io.inSec + 0.02 || Number(cl.start.seconds) >= io.outSec - 0.02)) continue;
       items.push({
+        trackIndex: idx,
         clipIndex: c,
+        key: idx + ':' + c,
         name: cl.name,
         filePath: (cl.projectItem && cl.projectItem.getMediaPath) ? cl.projectItem.getMediaPath() : '',
         inPointSec: Number(cl.inPoint.seconds),
         outPointSec: Number(cl.outPoint.seconds)
       });
     }
-    return _etStringify({ ok: true, trackIndex: idx, clips: items });
+    return _etStringify({ ok: true, trackIndex: idx, scope: scope, clips: items });
   } catch (e) {
     return _etStringify({ ok: false, error: String(e) });
   }
@@ -2922,26 +3049,54 @@ function dowstreamApplyTrackLevels(optionsJson) {
     if (!seq) return _etStringify({ ok: false, error: 'Ch\u01b0a m\u1edf Sequence.' });
 
     var opts = _etParseJson(optionsJson);
+    var scope = String(opts.scope || 'track'); // selected | inout | track
     var trackIdx = Math.max(0, (Number(opts.trackNumber) || 1) - 1);
-    if (trackIdx >= seq.audioTracks.numTracks) {
-      return _etStringify({ ok: false, error: 'Kh\u00f4ng t\u00ecm th\u1ea5y Track A' + (trackIdx + 1) });
+    var io = scope === 'inout' ? _etGetSequenceInOutRange(seq) : null;
+    if (scope === 'inout' && !io) {
+      return _etStringify({ ok: false, error: 'Ch\u01b0a \u0111\u1eb7t v\u00f9ng In/Out tr\u00ean Timeline (b\u1ea5m I v\u00e0 O \u0111\u1ec3 ch\u1ecdn v\u00f9ng).' });
     }
 
     var REF_ZERO_DB = 0.17782794;
     var defaultDb = Number(opts.targetDb);
     if (!isFinite(defaultDb)) defaultDb = -6;
     var perClipDb = opts.perClipDb || {};
-    var tr = seq.audioTracks[trackIdx];
     var updated = 0;
 
+    if (scope === 'selected') {
+      for (var t = 0; t < seq.audioTracks.numTracks; t++) {
+        var trSel = seq.audioTracks[t];
+        for (var cs = 0; cs < trSel.clips.numItems; cs++) {
+          var clSel = trSel.clips[cs];
+          if (!clSel || !(clSel.isSelected && clSel.isSelected())) continue;
+          var vcSel = _etFindComponent(clSel, ['ADBE Volume', 'Volume']);
+          var lpSel = vcSel ? _etFindProp(vcSel, ['Level']) : null;
+          if (!lpSel) continue;
+          var kSel = t + ':' + cs;
+          var dbSel = perClipDb.hasOwnProperty(kSel) ? Number(perClipDb[kSel]) : (perClipDb.hasOwnProperty(String(cs)) ? Number(perClipDb[String(cs)]) : defaultDb);
+          if (!isFinite(dbSel)) dbSel = defaultDb;
+          dbSel = Math.max(-36, Math.min(12, dbSel));
+          _etClearAllKeys(lpSel);
+          lpSel.setValue(REF_ZERO_DB * Math.pow(10, dbSel / 20), true);
+          updated++;
+        }
+      }
+      return _etStringify({ ok: true, updated: updated, scope: scope, track: 'Selected' });
+    }
+
+    if (trackIdx >= seq.audioTracks.numTracks) {
+      return _etStringify({ ok: false, error: 'Kh\u00f4ng t\u00ecm th\u1ea5y Track A' + (trackIdx + 1) });
+    }
+    var tr = seq.audioTracks[trackIdx];
     for (var c = 0; c < tr.clips.numItems; c++) {
       var cl = tr.clips[c];
       if (!cl) continue;
+      if (io && (Number(cl.end.seconds) <= io.inSec + 0.02 || Number(cl.start.seconds) >= io.outSec - 0.02)) continue;
       var volComp = _etFindComponent(cl, ['ADBE Volume', 'Volume']);
       var lvlProp = volComp ? _etFindProp(volComp, ['Level']) : null;
       if (!lvlProp) continue;
 
-      var targetDb = perClipDb.hasOwnProperty(String(c)) ? Number(perClipDb[String(c)]) : defaultDb;
+      var kTr = trackIdx + ':' + c;
+      var targetDb = perClipDb.hasOwnProperty(kTr) ? Number(perClipDb[kTr]) : (perClipDb.hasOwnProperty(String(c)) ? Number(perClipDb[String(c)]) : defaultDb);
       if (!isFinite(targetDb)) targetDb = defaultDb;
       targetDb = Math.max(-36, Math.min(12, targetDb));
 
@@ -2949,7 +3104,7 @@ function dowstreamApplyTrackLevels(optionsJson) {
       lvlProp.setValue(REF_ZERO_DB * Math.pow(10, targetDb / 20), true);
       updated++;
     }
-    return _etStringify({ ok: true, updated: updated, track: 'A' + (trackIdx + 1) });
+    return _etStringify({ ok: true, updated: updated, scope: scope, track: 'A' + (trackIdx + 1) });
   } catch (e) {
     return _etStringify({ ok: false, error: String(e) });
   }

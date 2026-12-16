@@ -222,9 +222,11 @@
     }
   }
 
-  async function runSmartStabilize() {
+  async function runSmartStabilize(forceNestOverride) {
     var sm = Number($('warpSmoothInput').value) || 50;
-    var forceNest = Boolean($('warpForceNestCheck') && $('warpForceNestCheck').checked);
+    var forceNest = typeof forceNestOverride === 'boolean'
+      ? forceNestOverride
+      : Boolean($('warpForceNestCheck') && $('warpForceNestCheck').checked);
     var res = await callExtendScript('dowstreamSmartStabilize', { smoothness: sm, forceNest: forceNest }, 'Chống rung thông minh (Smooth ' + sm + '%)');
     if (res.ok && !res.simulated) {
       appBridge.showToast(
@@ -965,38 +967,49 @@
     btn.textContent = '⏳ Đang dò & cắt...';
 
     try {
-      var info = await appBridge.evalPremiere('dowstreamGetSelectedClipForSilence()');
-      if (!info || !info.ok || !info.filePath) {
+      var silScope = $('silScopeSelect') ? $('silScopeSelect').value : 'selected';
+      var info = await appBridge.evalPremiere('dowstreamGetSelectedClipForSilence(' + JSON.stringify(JSON.stringify({ scope: silScope })) + ')');
+      if (!info || !info.ok || (!info.filePath && !(info.clips && info.clips.length))) {
         throw new Error((info && info.error) || 'Hãy chọn 1 clip thoại trên Timeline.');
       }
+      var clipList = (info.clips && info.clips.length) ? info.clips : [info];
       var bins = mediaEngine.resolveBinaries(appBridge.getExtensionRoot());
-      var detected = await audioAnalysis.detectSpeechSegments({
-        filePath: info.filePath,
-        ffmpegPath: bins.ffmpeg,
-        inSec: info.inPointSec || 0,
-        outSec: info.outPointSec || 0,
-        noiseDb: noiseDb,
-        minSilenceSec: minSil,
-        paddingSec: padding,
-        highpassHz: useWindFilter ? 90 : 0
-      });
+      var totalRemoved = 0;
+      var totalKept = 0;
 
-      var res = await appBridge.evalPremiere(
-        'dowstreamApplyJumpCutSegments(' + JSON.stringify(JSON.stringify({
-          keepSegments: detected.segments || [],
-          clipStartSec: info.clipStartSec,
-          clipEndSec: info.clipEndSec,
-          isAudio: info.isAudio,
-          trackIndex: info.trackIndex,
-          rippleDelete: doRipple,
-          applyCleanup: useWindFilter
-        })) + ')'
-      );
-      if (!res || !res.ok) {
-        throw new Error((res && res.error) || 'Cắt khoảng lặng thất bại.');
+      for (var ci = 0; ci < clipList.length; ci++) {
+        var cItem = clipList[ci];
+        if (!cItem || !cItem.filePath) continue;
+        btn.textContent = '⏳ Đang xử lý ' + (ci + 1) + '/' + clipList.length + '...';
+        var detected = await audioAnalysis.detectSpeechSegments({
+          filePath: cItem.filePath,
+          ffmpegPath: bins.ffmpeg,
+          inSec: cItem.inPointSec || 0,
+          outSec: cItem.outPointSec || 0,
+          noiseDb: noiseDb,
+          minSilenceSec: minSil,
+          paddingSec: padding,
+          highpassHz: useWindFilter ? 90 : 0
+        });
+
+        var res = await appBridge.evalPremiere(
+          'dowstreamApplyJumpCutSegments(' + JSON.stringify(JSON.stringify({
+            keepSegments: detected.segments || [],
+            clipStartSec: cItem.clipStartSec,
+            clipEndSec: cItem.clipEndSec,
+            isAudio: cItem.isAudio,
+            trackIndex: cItem.trackIndex,
+            rippleDelete: doRipple,
+            applyCleanup: useWindFilter
+          })) + ')'
+        );
+        if (res && res.ok) {
+          totalRemoved += Number(res.removedSilences) || 0;
+          totalKept += Number(res.keptSegments) || 0;
+        }
       }
       appBridge.showToast(
-        '✂️ Đã cắt bỏ ' + res.removedSilences + ' khoảng lặng, giữ lại ' + res.keptSegments + ' đoạn thoại!',
+        '✂️ Đã cắt bỏ ' + totalRemoved + ' khoảng lặng (' + clipList.length + ' clip), giữ lại ' + totalKept + ' đoạn thoại!',
         'success'
       );
     } catch (err) {
@@ -1022,10 +1035,11 @@
     var mDb = Number($('normMusicDbInput').value);
     if (!isFinite(mDb)) mDb = -18;
     var mode = $('normModeSelect').value;
+    var normScope = $('normScopeSelect') ? $('normScopeSelect').value : 'selected';
 
     if (!appBridge.isCEP) {
-      appBridge.addSimulatorAction('Chuẩn hóa âm lượng Voice A' + vTrack + ' (' + vDb + 'dB) & Nhạc A' + mTrack + ' (' + mDb + 'dB)');
-      appBridge.showToast('[Giả lập] Đã chuẩn hóa âm lượng Voice & Nhạc!', 'success');
+      appBridge.addSimulatorAction('Chuẩn hóa âm lượng (' + normScope + ') Voice ' + vDb + 'dB / Nhạc ' + mDb + 'dB');
+      appBridge.showToast('[Giả lập] Đã chuẩn hóa âm lượng theo phạm vi "' + normScope + '"!', 'success');
       return;
     }
 
@@ -1037,8 +1051,14 @@
       var perVoiceDb = {};
       if (mode === 'measure') {
         var bins = mediaEngine.resolveBinaries(appBridge.getExtensionRoot());
-        var vInfo = await appBridge.evalPremiere('dowstreamGetTrackClipsMedia(' + vTrack + ')');
+        var vInfo = await appBridge.evalPremiere(
+          'dowstreamGetTrackClipsMedia(' + JSON.stringify(JSON.stringify({ trackNumber: vTrack, scope: normScope })) + ')'
+        );
+        if (vInfo && !vInfo.ok) throw new Error(vInfo.error || 'Không đọc được danh sách clip Audio.');
         if (vInfo && vInfo.ok && vInfo.clips) {
+          if (normScope === 'selected' && !vInfo.clips.length) {
+            throw new Error('Hãy chọn ít nhất 1 clip Audio trên Timeline trước (hoặc đổi phạm vi sang In/Out / Toàn bộ Track).');
+          }
           for (var i = 0; i < vInfo.clips.length; i++) {
             var vc = vInfo.clips[i];
             if (!vc.filePath) continue;
@@ -1049,27 +1069,45 @@
               outSec: vc.outPointSec || 0
             });
             var delta = vDb - (stats.meanDb || -18);
-            perVoiceDb[String(vc.clipIndex)] = Math.max(-18, Math.min(12, Number(delta.toFixed(1))));
+            var key = vc.key || String(vc.clipIndex);
+            perVoiceDb[key] = Math.max(-18, Math.min(12, Number(delta.toFixed(1))));
           }
         }
       }
 
-      var r1 = await appBridge.evalPremiere(
-        'dowstreamApplyTrackLevels(' + JSON.stringify(JSON.stringify({
-          trackNumber: vTrack,
-          targetDb: vDb,
-          perClipDb: perVoiceDb
-        })) + ')'
-      );
-      var r2 = await appBridge.evalPremiere(
-        'dowstreamApplyTrackLevels(' + JSON.stringify(JSON.stringify({
-          trackNumber: mTrack,
-          targetDb: mDb
-        })) + ')'
-      );
-
-      var total = ((r1 && r1.updated) || 0) + ((r2 && r2.updated) || 0);
-      appBridge.showToast('🎚️ Đã cân bằng âm lượng cho ' + total + ' clip trên A' + vTrack + ' & A' + mTrack + '!', 'success');
+      if (normScope === 'selected') {
+        var rSel = await appBridge.evalPremiere(
+          'dowstreamApplyTrackLevels(' + JSON.stringify(JSON.stringify({
+            scope: 'selected',
+            trackNumber: vTrack,
+            targetDb: vDb,
+            perClipDb: perVoiceDb
+          })) + ')'
+        );
+        if (!rSel || !rSel.ok) throw new Error((rSel && rSel.error) || 'Chuẩn hóa thất bại.');
+        if (!rSel.updated) throw new Error('Hãy chọn ít nhất 1 clip Audio trên Timeline để chuẩn hóa.');
+        appBridge.showToast('🎚️ Đã cân bằng âm lượng cho ' + rSel.updated + ' clip Audio đang chọn!', 'success');
+      } else {
+        var r1 = await appBridge.evalPremiere(
+          'dowstreamApplyTrackLevels(' + JSON.stringify(JSON.stringify({
+            scope: normScope,
+            trackNumber: vTrack,
+            targetDb: vDb,
+            perClipDb: perVoiceDb
+          })) + ')'
+        );
+        if (r1 && !r1.ok) throw new Error(r1.error || 'Chuẩn hóa Voice thất bại.');
+        var r2 = await appBridge.evalPremiere(
+          'dowstreamApplyTrackLevels(' + JSON.stringify(JSON.stringify({
+            scope: normScope,
+            trackNumber: mTrack,
+            targetDb: mDb
+          })) + ')'
+        );
+        var total = ((r1 && r1.updated) || 0) + ((r2 && r2.updated) || 0);
+        var scopeLbl = normScope === 'inout' ? ' (vùng In/Out)' : ' (toàn Track)';
+        appBridge.showToast('🎚️ Đã cân bằng âm lượng cho ' + total + ' clip trên A' + vTrack + ' & A' + mTrack + scopeLbl + '!', 'success');
+      }
     } catch (err) {
       appBridge.showToast(err.message || 'Chuẩn hóa âm lượng thất bại.', 'error');
     } finally {
@@ -1291,6 +1329,7 @@
 
     if (kind === 'tool') {
       if (target === 'smartStabilize') return runSmartStabilize();
+      if (target === 'forceNestStabilize') return runSmartStabilize(true);
       if (target === 'stabilizeAndNext') return runStabilizeAndNext();
       if (target === 'stepNextClip') return runStepClip('next');
       if (target === 'zoomIn') return runZoom('in', false);
@@ -1521,7 +1560,10 @@
     });
 
     // Stabilize, Audit, Bin Finder, Gaps, Adj
-    $('smartStabilizeBtn').addEventListener('click', runSmartStabilize);
+    $('smartStabilizeBtn').addEventListener('click', function () { runSmartStabilize(); });
+    if ($('forceNestStabilizeBtn')) {
+      $('forceNestStabilizeBtn').addEventListener('click', function () { runSmartStabilize(true); });
+    }
     if ($('warpForceNestCheck')) {
       var FORCE_NEST_KEY = 'swiftedit.warpForceNest.v1';
       try { $('warpForceNestCheck').checked = localStorage.getItem(FORCE_NEST_KEY) === '1'; } catch (_) {}

@@ -321,6 +321,7 @@
               <div class="tool-row">
                 <label class="mini-field"><span>Smooth %</span><input type="number" id="warpSmoothInput" class="text-input small" value="50" min="1" max="100" /></label>
                 <button class="primary-btn small flex-1" id="smartStabilizeBtn" type="button">Chống Rung (Tự Nest Slow-mo)</button>
+                <button class="secondary-btn small" id="forceNestStabilizeBtn" type="button" title="Ép Nest ngay clip đang chọn rồi gắn chống rung (dùng tức thì cho clip Speed Ramp / Time Remapping)">📦 Nest+Rung</button>
               </div>
               <label class="checkbox-row" style="margin-top:0">
                 <input type="checkbox" id="warpForceNestCheck" />
@@ -597,6 +598,12 @@
             <div class="tool-card">
               <div class="tool-card-title">✂️ Cắt Khoảng Lặng &amp; Lọc Gió / Thở / Sì Xèo</div>
               <div class="tool-row">
+                <select id="silScopeSelect" class="text-input small flex-1" title="Chọn phạm vi cắt khoảng lặng">
+                  <option value="selected">Phạm vi: Các clip đang chọn trên Timeline</option>
+                  <option value="inout">Phạm vi: Các clip trong vùng In / Out (I → O)</option>
+                </select>
+              </div>
+              <div class="tool-row">
                 <label class="mini-field" title="Âm lượng dưới ngưỡng này bị coi là im lặng/gió"><span>Ngưỡng (dB)</span><input type="number" id="silNoiseDbInput" class="text-input small" value="-32" min="-55" max="-12" step="1" /></label>
                 <label class="mini-field" title="Khoảng lặng ngắn hơn mức này sẽ giữ nguyên để không cắt sát lời"><span>Lặng (s)</span><input type="number" id="silMinDurInput" class="text-input small" value="0.45" min="0.15" max="3.0" step="0.05" /></label>
                 <label class="mini-field" title="Khoảng đệm chừa lại trước & sau câu nói để không bị cụt chữ"><span>Chừa biên (s)</span><input type="number" id="silPaddingInput" class="text-input small" value="0.15" min="0.02" max="0.6" step="0.02" /></label>
@@ -617,6 +624,13 @@
             <!-- Card: Auto Loudness / Gain Normalize -->
             <div class="tool-card">
               <div class="tool-card-title">🎚️ Chuẩn Hóa Âm Lượng Voice &amp; Nhạc (Auto Loudness)</div>
+              <div class="tool-row">
+                <select id="normScopeSelect" class="text-input small flex-1" title="Chọn vùng chuẩn hóa âm lượng">
+                  <option value="selected">Phạm vi: Chỉ các clip Audio đang chọn</option>
+                  <option value="inout">Phạm vi: Chỉ các clip trong vùng In / Out (I → O)</option>
+                  <option value="track">Phạm vi: Toàn bộ Track Voice &amp; Nhạc</option>
+                </select>
+              </div>
               <div class="tool-row">
                 <label class="mini-field"><span>Track Voice</span><input type="number" id="normVoiceTrackInput" class="text-input small" value="1" min="1" max="16" /></label>
                 <label class="mini-field"><span>Chuẩn (dB)</span><input type="number" id="normVoiceDbInput" class="text-input small" value="-6" min="-24" max="3" step="1" /></label>
@@ -1005,6 +1019,7 @@
               <select id="hotkeyActionSelect" class="hidden">
                 <optgroup label="Tiện Ích DowStream">
                   <option value="tool:smartStabilize">🛡️ Chống rung thông minh (Auto-Nest)</option>
+                  <option value="tool:forceNestStabilize">📦 Ép Nest + Chống rung (cho Speed Ramp)</option>
                   <option value="tool:stabilizeAndNext">🛡️ Chống rung &amp; Nhảy clip kế tiếp</option>
                   <option value="tool:stepNextClip">⏭️ Nhảy tới Clip kế tiếp trên Timeline</option>
                   <option value="tool:zoomIn">🔍 Zoom In mượt (theo cấu hình hiện tại)</option>
