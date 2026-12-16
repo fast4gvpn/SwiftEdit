@@ -14,11 +14,29 @@ const WHISPER_DIR = path.join(
   'whisper'
 );
 
+function buildAtempoChain(speed) {
+  let s = Math.abs(Number(speed));
+  if (!Number.isFinite(s) || s <= 0 || Math.abs(s - 1) <= 0.001) return [];
+  const filters = [];
+  while (s > 2.0 + 1e-6) {
+    filters.push('atempo=2');
+    s /= 2.0;
+  }
+  while (s < 0.5 - 1e-6) {
+    filters.push('atempo=0.5');
+    s /= 0.5;
+  }
+  if (Math.abs(s - 1) > 0.001) {
+    filters.push('atempo=' + Number(s.toFixed(4)));
+  }
+  return filters;
+}
+
 /**
  * Build a single 16kHz mono WAV file from multiple timeline audio clips,
- * preserving exact timeline silence gaps relative to `originSec`.
+ * preserving exact timeline silence gaps relative to `originSec` as well as speed/reverse.
  */
-function buildTimelineAudioMix({ clips, ffmpegPath, outWavPath, originSec = 0, sampleRate = 16000 }) {
+function buildTimelineAudioMix({ clips, ffmpegPath, outWavPath, originSec = 0, sampleRate = 16000, onWarning }) {
   return new Promise((resolve, reject) => {
     if (!ffmpegPath) {
       reject(new Error('Không tìm thấy ffmpeg để trích xuất âm thanh.'));
@@ -35,16 +53,38 @@ function buildTimelineAudioMix({ clips, ffmpegPath, outWavPath, originSec = 0, s
     const args = ['-y', '-v', 'error'];
     const filterParts = [];
     const mixInputs = [];
+    const timeRemapClips = [];
 
     const sr = String(Number(sampleRate) || 16000);
     valid.forEach((c, idx) => {
       const inPt = Math.max(0, Number(c.inPointSec) || 0);
-      const dur = Math.max(0.05, Number(c.clipEndSec) - Number(c.clipStartSec));
+      const tlDur = Math.max(0.05, Number(c.clipEndSec) - Number(c.clipStartSec));
+      const isTimeRemap = Boolean(c.timeRemap);
+      if (isTimeRemap) timeRemapClips.push(c.name || 'Audio');
+      const rawSpeed = Math.abs(Number(c.speed) || 1);
+      const speed = (!isTimeRemap && Number.isFinite(rawSpeed) && rawSpeed > 0.01) ? rawSpeed : 1;
+      const outPt = Number(c.outPointSec);
+      const srcDur = (Number.isFinite(outPt) && outPt > inPt + 0.01) ? (outPt - inPt) : (tlDur * speed);
       const delayMs = Math.max(0, Math.round((Number(c.clipStartSec) - originSec) * 1000));
-      args.push('-ss', inPt.toFixed(3), '-t', dur.toFixed(3), '-i', c.filePath);
-      filterParts.push(`[${idx}:a]aformat=sample_rates=${sr}:channel_layouts=mono,adelay=${delayMs}|${delayMs}[a${idx}]`);
+
+      args.push('-ss', inPt.toFixed(3), '-t', Math.max(0.05, srcDur).toFixed(3), '-i', c.filePath);
+
+      const chain = [`aformat=sample_rates=${sr}:channel_layouts=mono`];
+      if (c.reversed && !isTimeRemap) {
+        chain.push('areverse');
+      }
+      if (Math.abs(speed - 1) > 0.001) {
+        chain.push(...buildAtempoChain(speed));
+      }
+      chain.push(`atrim=0:${tlDur.toFixed(3)}`, `apad=whole_dur=${tlDur.toFixed(3)}`);
+      chain.push(`adelay=${delayMs}|${delayMs}`);
+      filterParts.push(`[${idx}:a]${chain.join(',')}[a${idx}]`);
       mixInputs.push(`[a${idx}]`);
     });
+
+    if (timeRemapClips.length && typeof onWarning === 'function') {
+      onWarning('Phát hiện clip Time Remapping (' + timeRemapClips.join(', ') + '): âm thanh dùng tốc độ 1x nên có thể lệch phụ đề.');
+    }
 
     if (valid.length === 1) {
       filterParts[0] = filterParts[0].replace(`[a0]`, '[aout]');
@@ -115,18 +155,25 @@ function segmentsToSrt(segments, baseOffsetSec = 0) {
 }
 
 /**
- * Split long subtitle segments into CapCut-style short readable captions (maxCharsPerCue).
+ * Split long subtitle segments into CapCut-style short readable captions (maxCharsPerCue),
+ * strictly bounded inside [seg.start, seg.end] with zero overlap.
  */
 function splitLongCaptions(segments, maxCharsPerCue = 42) {
+  const MIN_CUE_SEC = 0.15;
   const limit = Math.max(12, Number(maxCharsPerCue) || 42);
   const out = [];
   for (const seg of (segments || [])) {
     const text = String(seg.text || '').trim();
     if (!text) continue;
-    if (text.length <= limit) {
-      out.push({ id: out.length + 1, start: seg.start, end: seg.end, text });
+    const segStart = Number(seg.start) || 0;
+    const segEnd = Number(seg.end) || segStart;
+    const totalDur = segEnd - segStart;
+
+    if (text.length <= limit || totalDur <= 0) {
+      out.push({ id: out.length + 1, start: segStart, end: segEnd, text });
       continue;
     }
+
     const words = text.split(/\s+/);
     const chunks = [];
     let cur = '';
@@ -140,17 +187,59 @@ function splitLongCaptions(segments, maxCharsPerCue = 42) {
     }
     if (cur) chunks.push(cur);
 
-    const totalChars = chunks.reduce((sum, c) => sum + c.length, 0) || 1;
-    const totalDur = Math.max(0.2, seg.end - seg.start);
-    let cursor = seg.start;
-    chunks.forEach((chunk, i) => {
-      const share = (chunk.length / totalChars) * totalDur;
-      const endT = i === chunks.length - 1 ? seg.end : Number((cursor + share).toFixed(3));
+    const maxByDur = Math.max(1, Math.floor((totalDur + 1e-9) / MIN_CUE_SEC));
+    const n = Math.min(chunks.length, words.length, maxByDur);
+
+    if (n <= 1) {
+      out.push({ id: out.length + 1, start: segStart, end: segEnd, text });
+      continue;
+    }
+
+    let groups = chunks;
+    if (n < chunks.length) {
+      groups = [];
+      let wIdx = 0;
+      const allWordsChars = words.reduce((sum, w) => sum + w.length, 0);
+      let remainingWordsChars = allWordsChars;
+      for (let g = 0; g < n; g++) {
+        const slotsLeft = n - g;
+        const targetChars = remainingWordsChars / slotsLeft;
+        const picked = [];
+        let gChars = 0;
+        while (wIdx < words.length && (words.length - wIdx) >= slotsLeft) {
+          const w = words[wIdx];
+          if (picked.length > 0 && gChars + 1 + w.length > targetChars && (words.length - wIdx) >= slotsLeft) {
+            break;
+          }
+          picked.push(w);
+          gChars += (picked.length > 1 ? 1 : 0) + w.length;
+          remainingWordsChars -= w.length;
+          wIdx++;
+          if (g < n - 1 && gChars >= targetChars) break;
+        }
+        groups.push(picked.join(' '));
+      }
+      if (wIdx < words.length && groups.length) {
+        groups[groups.length - 1] += ' ' + words.slice(wIdx).join(' ');
+      }
+    }
+
+    const totalChars = groups.reduce((sum, g) => sum + g.length, 0) || 1;
+    const slack = Math.max(0, totalDur - groups.length * MIN_CUE_SEC);
+    const boundStart = Number(segStart.toFixed(3));
+    const boundEnd = Number(segEnd.toFixed(3));
+    let cursor = boundStart;
+
+    groups.forEach((groupText, i) => {
+      const shareDur = MIN_CUE_SEC + (groupText.length / totalChars) * slack;
+      const endT = i === groups.length - 1
+        ? boundEnd
+        : Math.max(cursor, Math.min(boundEnd, Number((cursor + shareDur).toFixed(3))));
       out.push({
         id: out.length + 1,
-        start: Number(cursor.toFixed(3)),
-        end: Math.max(Number((cursor + 0.15).toFixed(3)), endT),
-        text: chunk
+        start: cursor,
+        end: endT,
+        text: groupText
       });
       cursor = endT;
     });
@@ -206,6 +295,7 @@ function transcribeWithCloudWhisper({ audioPath, provider = 'groq', apiKey, lang
       timeout: 120000
     }, (res) => {
       let raw = '';
+      res.on('error', reject);
       res.on('data', (chunk) => { raw += chunk; });
       res.on('end', () => {
         try {
@@ -232,6 +322,9 @@ function transcribeWithCloudWhisper({ audioPath, provider = 'groq', apiKey, lang
           reject(new Error('Không đọc được phản hồi từ Whisper API: ' + err.message));
         }
       });
+    });
+    req.on('timeout', () => {
+      req.destroy(new Error('Whisper API quá thời gian chờ (120s)'));
     });
     req.on('error', reject);
     req.write(body);
@@ -379,6 +472,7 @@ function listSystemFonts() {
 module.exports = {
   WHISPER_DIR,
   listSystemFonts,
+  buildAtempoChain,
   buildTimelineAudioMix,
   parseSrtTimestampToSec,
   formatSecToSrt,

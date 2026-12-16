@@ -46,6 +46,64 @@
     return document.getElementById(id);
   }
 
+  function escapeHtml(s) {
+    return String(s == null ? '' : s)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  }
+
+  function getSwiftEditDataDir() {
+    if (!appBridge || !appBridge.hasNode || !nodePath) return '';
+    try {
+      var os = appBridge.nodeRequire('os');
+      return process.platform === 'win32'
+        ? nodePath.join(process.env.LOCALAPPDATA || nodePath.join(os.homedir(), 'AppData', 'Local'), 'SwiftEdit')
+        : nodePath.join(os.homedir(), '.swiftedit');
+    } catch (_) {
+      return '';
+    }
+  }
+
+  function getSecretsFilePath() {
+    var dir = getSwiftEditDataDir();
+    return dir && nodePath ? nodePath.join(dir, 'secrets.json') : '';
+  }
+
+  function loadSecretSubApiKey() {
+    var fp = getSecretsFilePath();
+    if (!fp || !appBridge || !appBridge.hasNode) return null;
+    try {
+      var fs = appBridge.nodeRequire('fs');
+      if (!fs.existsSync(fp)) return '';
+      var obj = JSON.parse(fs.readFileSync(fp, 'utf8') || '{}');
+      return String(obj.subApiKey || '');
+    } catch (_) {
+      return '';
+    }
+  }
+
+  function saveSecretSubApiKey(key) {
+    var fp = getSecretsFilePath();
+    if (!fp || !appBridge || !appBridge.hasNode) return false;
+    try {
+      var fs = appBridge.nodeRequire('fs');
+      fs.mkdirSync(nodePath.dirname(fp), { recursive: true });
+      var obj = {};
+      if (fs.existsSync(fp)) {
+        try { obj = JSON.parse(fs.readFileSync(fp, 'utf8') || '{}') || {}; } catch (_) { obj = {}; }
+      }
+      obj.subApiKey = String(key || '').trim();
+      fs.writeFileSync(fp, JSON.stringify(obj), { encoding: 'utf8', mode: 0o600 });
+      try { fs.chmodSync(fp, 0o600); } catch (_) {}
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
   function initNodeModules() {
     if (!appBridge || !appBridge.hasNode || !appBridge.nodeRequire) return;
     try {
@@ -252,7 +310,10 @@
     box.classList.remove('hidden');
     box.innerHTML = '';
     if (!res.matches || !res.matches.length) {
-      box.innerHTML = '<div class="hint-text">Clip "' + res.itemName + '" chưa được kéo vào Sequence hiện tại.</div>';
+      var emptyHint = document.createElement('div');
+      emptyHint.className = 'hint-text';
+      emptyHint.textContent = 'Clip "' + (res.itemName || '') + '" chưa được kéo vào Sequence hiện tại.';
+      box.appendChild(emptyHint);
       return;
     }
     var jumpedIdx = Number(res.jumpedIndex) || 0;
@@ -265,7 +326,12 @@
       var row = document.createElement('div');
       row.className = 'audit-row';
       if (mIdx === jumpedIdx) row.style.borderColor = '#4fa8ff';
-      row.innerHTML = '<span>#' + (mIdx + 1) + ' [' + m.track + '] ' + m.name + '</span><span>' + m.startSec + 's → ' + m.endSec + 's</span>';
+      var leftSpan = document.createElement('span');
+      leftSpan.textContent = '#' + (mIdx + 1) + ' [' + m.track + '] ' + (m.name || '');
+      var rightSpan = document.createElement('span');
+      rightSpan.textContent = m.startSec + 's → ' + m.endSec + 's';
+      row.appendChild(leftSpan);
+      row.appendChild(rightSpan);
       row.addEventListener('click', function () {
         appBridge.evalPremiere('dowstreamJumpToTime(' + Number(m.startSec) + ')');
       });
@@ -297,7 +363,12 @@
       var row = document.createElement('div');
       row.className = 'audit-row';
       var status = (it.speedPct !== 100 ? '⚡ ' + it.speedPct + '% • ' : '') + (it.hasWarp ? '✅ Đã Warp' : '⚪ Chưa Warp');
-      row.innerHTML = '<span>[' + it.track + '] ' + it.name + ' (' + it.startSec + 's)</span><span>' + status + '</span>';
+      var leftSpan = document.createElement('span');
+      leftSpan.textContent = '[' + it.track + '] ' + (it.name || '') + ' (' + it.startSec + 's)';
+      var rightSpan = document.createElement('span');
+      rightSpan.textContent = status;
+      row.appendChild(leftSpan);
+      row.appendChild(rightSpan);
       row.addEventListener('click', function () {
         appBridge.evalPremiere('dowstreamJumpToTime(' + Number(it.startSec) + ')');
       });
@@ -765,7 +836,10 @@
     box.classList.remove('hidden');
     box.innerHTML = '';
     if (!res.issues || !res.issues.length) {
-      box.innerHTML = '<div class="hint-text">✅ Toàn bộ clip đều khớp khung (' + res.seqW + 'x' + res.seqH + ')!</div>';
+      var okHint = document.createElement('div');
+      okHint.className = 'hint-text';
+      okHint.textContent = '✅ Toàn bộ clip đều khớp khung (' + Number(res.seqW) + 'x' + Number(res.seqH) + ')!';
+      box.appendChild(okHint);
       appBridge.showToast('Không có clip nào bị hụt khung hoặc 4K chưa Fit!', 'success');
       return;
     }
@@ -774,7 +848,12 @@
       var row = document.createElement('div');
       row.className = 'audit-row';
       var msg = it.issue === 'oversized_4k' ? ('4K ' + it.curScale + '% → Fill ' + it.recommendedScale + '%') : ('Hụt ' + it.curScale + '% → Fill ' + it.recommendedScale + '%');
-      row.innerHTML = '<span>[' + it.track + '] ' + it.name + ' (' + it.startSec + 's)</span><span>' + msg + '</span>';
+      var leftSpan = document.createElement('span');
+      leftSpan.textContent = '[' + it.track + '] ' + (it.name || '') + ' (' + it.startSec + 's)';
+      var rightSpan = document.createElement('span');
+      rightSpan.textContent = msg;
+      row.appendChild(leftSpan);
+      row.appendChild(rightSpan);
       row.addEventListener('click', function () {
         appBridge.evalPremiere('dowstreamJumpToTime(' + Number(it.startSec) + ')');
       });
@@ -1292,7 +1371,10 @@
       row.className = 'slot-item';
       var title = document.createElement('span');
       title.className = 'slot-name';
-      title.innerHTML = '<strong>[' + hk.combo + ']</strong> → ' + (hk.label || hk.action);
+      var comboStrong = document.createElement('strong');
+      comboStrong.textContent = '[' + (hk.combo || '') + ']';
+      title.appendChild(comboStrong);
+      title.appendChild(document.createTextNode(' → ' + (hk.label || hk.action || '')));
 
       var actions = document.createElement('div');
       actions.className = 'recent-actions';
@@ -2605,7 +2687,20 @@
     try {
       var saved = JSON.parse(localStorage.getItem(SUB_SETTINGS_KEY) || '{}');
       if (saved.engine && $('subEngineSelect')) $('subEngineSelect').value = saved.engine;
-      if (saved.apiKey && $('subApiKeyInput')) $('subApiKeyInput').value = saved.apiKey;
+      var secretKey = loadSecretSubApiKey();
+      if (secretKey !== null) {
+        if (saved.apiKey) {
+          if (!secretKey) {
+            saveSecretSubApiKey(saved.apiKey);
+            secretKey = saved.apiKey;
+          }
+          delete saved.apiKey;
+          localStorage.setItem(SUB_SETTINGS_KEY, JSON.stringify(saved));
+        }
+        if (secretKey && $('subApiKeyInput')) $('subApiKeyInput').value = secretKey;
+      } else if (saved.apiKey && $('subApiKeyInput')) {
+        $('subApiKeyInput').value = saved.apiKey;
+      }
       if (saved.lang && $('subLangSelect')) $('subLangSelect').value = saved.lang;
       if (saved.maxChars && $('subMaxCharsInput')) $('subMaxCharsInput').value = saved.maxChars;
       if (saved.style && $('subStyleSelect')) $('subStyleSelect').value = saved.style;
@@ -2661,9 +2756,10 @@
 
   function saveSubtitleSettings() {
     try {
-      localStorage.setItem(SUB_SETTINGS_KEY, JSON.stringify({
+      var apiKeyVal = $('subApiKeyInput') ? $('subApiKeyInput').value.trim() : '';
+      var storedInSecrets = saveSecretSubApiKey(apiKeyVal);
+      var settingsPayload = {
         engine: $('subEngineSelect').value,
-        apiKey: $('subApiKeyInput').value.trim(),
         lang: $('subLangSelect').value,
         maxChars: Number($('subMaxCharsInput').value) || 42,
         style: $('subStyleSelect').value,
@@ -2696,7 +2792,11 @@
         videoTrack: Number($('subVideoTrackInput') && $('subVideoTrackInput').value) || 4,
         outputFormat: $('subOutputFormatSelect') ? $('subOutputFormatSelect').value : 'png',
         mogrtPath: $('subMogrtInput').value.trim()
-      }));
+      };
+      if (!storedInSecrets) {
+        settingsPayload.apiKey = apiKeyVal;
+      }
+      localStorage.setItem(SUB_SETTINGS_KEY, JSON.stringify(settingsPayload));
     } catch (_) {}
   }
 
@@ -3255,7 +3355,8 @@
         clips: info.clips,
         ffmpegPath: bins.ffmpeg,
         outWavPath: tmpWav,
-        originSec: info.originSec || 0
+        originSec: info.originSec || 0,
+        onWarning: function (msg) { appBridge.showToast(msg, 'info'); }
       });
 
       var res = engineMode === 'local'
@@ -3495,9 +3596,9 @@
       var pathD = easeLib.buildSvgPath(preset, 62, 34, 4, 6);
       card.innerHTML =
         '<svg viewBox="0 0 62 34" width="62" height="34">' +
-        '<path d="' + pathD + '" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" />' +
+        '<path d="' + escapeHtml(pathD) + '" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" />' +
         '</svg>' +
-        '<span class="ease-preset-name">' + preset.name + '</span>';
+        '<span class="ease-preset-name">' + escapeHtml(preset.name) + '</span>';
       card.addEventListener('click', function () {
         tkState.ease.spec = JSON.parse(JSON.stringify(preset));
         renderEasePresets();
@@ -3896,15 +3997,27 @@
       tlBtn.addEventListener('click', async function () {
         if (!appBridge.isCEP) return;
         var baseTrack = Number($('audioAiTargetTrackInput') && $('audioAiTargetTrackInput').value) || 2;
+        var durs = [];
+        try {
+          var binsDur = mediaEngine.resolveBinaries(appBridge.getExtensionRoot());
+          durs.push(await mediaEngine.getFileDurationSec(binsDur.ffprobe, fp));
+        } catch (_) {
+          durs.push(0);
+        }
         var r = await appBridge.evalPremiere(
           'dowstreamInsertAudioAiTracks(' + JSON.stringify(JSON.stringify({
             files: [fp],
+            durationsSec: durs,
             startSec: Number(startSec) || 0,
             baseTrackNumber: baseTrack,
             muteOriginalClips: false
           })) + ')'
         );
-        if (r && r.ok) appBridge.showToast('📥 Đã chèn lên ' + (r.tracks || []).join(', ') + '!', 'success');
+        if (r && r.ok) {
+          appBridge.showToast('📥 Đã chèn lên ' + (r.tracks || []).join(', ') + '!', 'success');
+        } else {
+          appBridge.showToast((r && r.error) || 'Không thể chèn file âm thanh lên Timeline.', 'error');
+        }
       });
 
       acts.appendChild(playBtn);
@@ -3932,7 +4045,7 @@
         outWavPath: srcWav
       });
       var base = nodePath.basename(tkState.audioAiFilePath, nodePath.extname(tkState.audioAiFilePath)).replace(/[^\w\-]+/g, '_');
-      return { wavPath: srcWav, baseName: base || 'Audio', startSec: 0, fromTimeline: false, ffmpegPath: bins.ffmpeg };
+      return { wavPath: srcWav, baseName: base || 'Audio', startSec: 0, fromTimeline: false, ffmpegPath: bins.ffmpeg, nodePath: bins.node || '' };
     }
 
     var info = await appBridge.evalPremiere(
@@ -3946,9 +4059,10 @@
       ffmpegPath: bins.ffmpeg,
       outWavPath: srcWav,
       originSec: info.originSec || 0,
-      sampleRate: 48000
+      sampleRate: 48000,
+      onWarning: function (msg) { appBridge.showToast(msg, 'info'); }
     });
-    return { wavPath: srcWav, baseName: 'TimelineAudio', startSec: info.originSec || 0, fromTimeline: true, ffmpegPath: bins.ffmpeg };
+    return { wavPath: srcWav, baseName: 'TimelineAudio', startSec: info.originSec || 0, fromTimeline: true, ffmpegPath: bins.ffmpeg, nodePath: bins.node || '' };
   }
 
   async function maybeInsertAudioAiToTimeline(files, startSec) {
@@ -3956,9 +4070,17 @@
     if (!shouldInsert || !appBridge.isCEP || !files.length) return;
     var baseTrack = Number($('audioAiTargetTrackInput') && $('audioAiTargetTrackInput').value) || 2;
     var muteOrig = $('audioAiMuteOrigCheck') ? $('audioAiMuteOrigCheck').checked : false;
+    var durs = [];
+    try {
+      var binsDur = mediaEngine.resolveBinaries(appBridge.getExtensionRoot());
+      for (var i = 0; i < files.length; i++) {
+        durs.push(await mediaEngine.getFileDurationSec(binsDur.ffprobe, files[i]));
+      }
+    } catch (_) {}
     var res = await appBridge.evalPremiere(
       'dowstreamInsertAudioAiTracks(' + JSON.stringify(JSON.stringify({
         files: files,
+        durationsSec: durs,
         startSec: startSec,
         baseTrackNumber: baseTrack,
         muteOriginalClips: muteOrig
@@ -3966,6 +4088,8 @@
     );
     if (res && res.ok) {
       appBridge.showToast('✅ Đã chèn ' + res.inserted + ' track lên ' + (res.tracks || []).join(', ') + '!', 'success');
+    } else {
+      appBridge.showToast((res && res.error) || 'Không thể chèn track AI lên Timeline.', 'error');
     }
   }
 
@@ -4072,7 +4196,9 @@
           var outDir = nodePath.join(os.homedir(), process.platform === 'win32' ? 'Videos' : 'Movies', 'SwiftEdit', 'AudioAI', 'Harmo_' + stamp);
           var src = await prepareAudioAiSource(outDir);
           var tier = $('harmoModelSelect') ? $('harmoModelSelect').value : 'pro';
-          var wet = (Number($('harmoWetRange') && $('harmoWetRange').value) || 85) / 100;
+          var wetStr = $('harmoWetRange') ? $('harmoWetRange').value : '';
+          var wetRaw = wetStr !== '' ? Number(wetStr) : NaN;
+          var wet = Math.max(0, Math.min(1, (isFinite(wetRaw) ? wetRaw : 85) / 100));
           var warmth = $('harmoWarmthCheck') ? $('harmoWarmthCheck').checked : false;
           var twoTrack = $('harmoOutputModeSelect') && $('harmoOutputModeSelect').value === 'voice_and_residual';
 
@@ -4104,6 +4230,7 @@
             presenceDb: presenceDb,
             loudnessMode: loudnessMode,
             ffmpegPath: src.ffmpegPath,
+            nodePath: src.nodePath || mediaEngine.resolveBinaries(appBridge.getExtensionRoot()).node || '',
             loadOrtFallback: function () { return loadOrtWebRuntime(st.paths.ortJs); },
             onProgress: function (pct) { btn.textContent = '⏳ Đang lọc HarmoChrono: ' + pct + '%'; }
           });
@@ -4181,6 +4308,7 @@
                 modelTier: mTier,
                 wetRatio: 0.85,
                 ffmpegPath: src.ffmpegPath,
+                nodePath: src.nodePath || mediaEngine.resolveBinaries(appBridge.getExtensionRoot()).node || '',
                 loadOrtFallback: function () { return loadOrtWebRuntime(st.paths.ortJs); }
               });
               outs.push(vClean);
@@ -4204,6 +4332,7 @@
               modelTier: mTier2,
               wetRatio: 1.0,
               ffmpegPath: src.ffmpegPath,
+              nodePath: src.nodePath || mediaEngine.resolveBinaries(appBridge.getExtensionRoot()).node || '',
               loadOrtFallback: function () { return loadOrtWebRuntime(st2.paths.ortJs); }
             });
             outs = [vOut, mOut];

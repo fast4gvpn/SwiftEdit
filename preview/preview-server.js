@@ -62,6 +62,8 @@ html,body,iframe{margin:0;padding:0;width:100%;height:100%;background:#000;borde
 function createPreviewServer() {
   const jobs = new Map();
 
+  const MAX_CONCURRENT_JOBS = 2;
+
   function serializeJob(job) {
     return {
       id: job.id,
@@ -78,40 +80,86 @@ function createPreviewServer() {
     };
   }
 
+  function runJob(job) {
+    if (!job || job.status === 'canceled' || (job.cancelToken && job.cancelToken.canceled)) {
+      job.status = 'canceled';
+      job.meta = 'Đã hủy';
+      return;
+    }
+    job.status = 'running';
+    job.percent = Math.max(4, job.percent || 4);
+    job.meta = 'Đang khởi tạo...';
+
+    Promise.resolve()
+      .then(() => {
+        if (job.status === 'canceled' || (job.cancelToken && job.cancelToken.canceled)) {
+          throw new engine.CancelError('Đã hủy tác vụ.');
+        }
+        return job._runner(job);
+      })
+      .then((res) => {
+        if (job.status === 'canceled' || (job.cancelToken && job.cancelToken.canceled)) {
+          job.status = 'canceled';
+          job.meta = 'Đã hủy';
+          return;
+        }
+        job.status = 'done';
+        job.percent = 100;
+        job.stage = 'done';
+        job.meta = 'Hoàn tất';
+        job.entry = res && res.entry ? res.entry : null;
+      })
+      .catch((err) => {
+        if (job.status === 'canceled' || (job.cancelToken && job.cancelToken.canceled) || engine.isCancelError(err)) {
+          job.status = 'canceled';
+          job.meta = 'Đã hủy';
+        } else {
+          job.status = 'error';
+          job.error = err.message || 'Thất bại';
+          job.meta = job.error;
+        }
+      })
+      .finally(() => {
+        job._runner = null;
+        pumpQueue();
+      });
+  }
+
+  function pumpQueue() {
+    let runningCount = 0;
+    for (const j of jobs.values()) {
+      if (j.status === 'running') runningCount += 1;
+    }
+    if (runningCount >= MAX_CONCURRENT_JOBS) return;
+    for (const j of jobs.values()) {
+      if (runningCount >= MAX_CONCURRENT_JOBS) break;
+      if (j.status === 'queued' && typeof j._runner === 'function') {
+        runJob(j);
+        runningCount += 1;
+      }
+    }
+  }
+
   function startJob({ title, format, insertToTimeline, runner }) {
     const id = `job_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
     const job = {
       id,
       title: title || 'Media Task',
       format: (engine.FORMAT_PRESETS[format]?.label) || String(format || 'WAV').toUpperCase(),
-      stage: 'starting',
-      percent: 4,
-      meta: 'Đang khởi tạo...',
-      status: 'running',
+      stage: 'queued',
+      percent: 0,
+      meta: 'Đang chờ...',
+      status: 'queued',
       insertToTimeline: Boolean(insertToTimeline),
       child: null,
+      cancelToken: engine.createCancelToken(),
+      _runner: runner,
       entry: null,
       error: '',
       createdAt: Date.now()
     };
     jobs.set(id, job);
-
-    runner(job)
-      .then((res) => {
-        job.status = 'done';
-        job.percent = 100;
-        job.stage = 'done';
-        job.meta = 'Hoàn tất';
-        job.entry = res.entry;
-      })
-      .catch((err) => {
-        if (job.status !== 'canceled') {
-          job.status = 'error';
-          job.error = err.message || 'Thất bại';
-          job.meta = job.error;
-        }
-      });
-
+    pumpQueue();
     return serializeJob(job);
   }
 
@@ -236,6 +284,7 @@ function createPreviewServer() {
             forceCfr: Boolean(body.forceCfr),
             cookiesBrowser: body.cookiesBrowser,
             extensionRoot: EXTENSION_ROOT,
+            cancelToken: j.cancelToken,
             onSpawn: (child) => { j.child = child; },
             onProgress: (p) => {
               j.stage = p.stage || 'downloading';
@@ -263,6 +312,7 @@ function createPreviewServer() {
             startTime: body.startTime,
             endTime: body.endTime,
             extensionRoot: EXTENSION_ROOT,
+            cancelToken: j.cancelToken,
             onSpawn: (child) => { j.child = child; },
             onProgress: (p) => {
               j.stage = p.stage || 'converting';
@@ -277,17 +327,21 @@ function createPreviewServer() {
       if (req.method === 'POST' && pathname === '/api/jobs/cancel') {
         const body = await readJsonBody(req);
         const job = jobs.get(body.id);
-        if (job && job.status === 'running') {
+        if (job && (job.status === 'running' || job.status === 'queued')) {
           job.status = 'canceled';
           job.meta = 'Đã hủy';
-          if (job.child) job.child.kill('SIGTERM');
+          if (job.cancelToken) job.cancelToken.cancel();
+          if (job.child) {
+            try { job.child.kill('SIGTERM'); } catch (_) {}
+          }
+          pumpQueue();
         }
         return sendJson(res, 200, { ok: true });
       }
 
       if (req.method === 'POST' && pathname === '/api/jobs/clear-done') {
         for (const [id, job] of jobs.entries()) {
-          if (job.status !== 'running') jobs.delete(id);
+          if (job.status !== 'running' && job.status !== 'queued') jobs.delete(id);
         }
         return sendJson(res, 200, { ok: true });
       }

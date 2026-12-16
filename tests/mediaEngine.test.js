@@ -892,6 +892,7 @@ test('v2.2.0 Color Vault multi-track + openSequence + Pro Editing Utilities', ()
     $: { global: {} },
     JSON: JSON, Math: Math, RegExp: RegExp, String: String, Number: Number, Boolean: Boolean,
     Object: Object, Array: Array, Date: Date, Error: Error,
+    ProjectItemType: { BIN: 2, CLIP: 1 },
     Time: function () { this.seconds = 0; this.ticks = '0'; },
     app: {}
   };
@@ -1094,6 +1095,7 @@ test('v2.2.9 Color Vault never duplicates sequence & Auto-Ducking holds duckDb a
     $: { global: {} },
     JSON: JSON, Math: Math, RegExp: RegExp, String: String, Number: Number, Boolean: Boolean,
     Object: Object, Array: Array, Date: Date, Error: Error,
+    ProjectItemType: { BIN: 2, CLIP: 1 },
     Time: function () { this.seconds = 0; this.ticks = '0'; },
     app: {}
   };
@@ -1292,6 +1294,350 @@ test('v2.2.9 Color Vault never duplicates sequence & Auto-Ducking holds duckDb a
   assert.deepEqual(mcA._keys.map((k) => [k.sec, toDb(k.val)]), [[9.5, 0], [10, -6]]);
   assert.deepEqual(mcB._keys.map((k) => [k.sec, toDb(k.val)]), [[10, -6], [10.5, -12]]);
 });
+
+test('v2.3.0 P1/P2 audit fixes: path reservation, cancel tokens, HTTP downloader, subtitles, audio AI & stabilize', async () => {
+  const http = require('node:http');
+  const vm = require('node:vm');
+  const speech = require('../extension/js/speechEngine');
+  const harmoWorker = require('../extension/js/harmoWorker');
+
+  // 1. reserveOutputPath + parallel convertLocalFile
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'swiftedit-v230-'));
+  try {
+    const outDir = path.join(tmpDir, 'out');
+    const r1 = engine.reserveOutputPath(outDir, 'Track Name', 'wav');
+    const r2 = engine.reserveOutputPath(outDir, 'Track Name', 'wav');
+    assert.notEqual(r1, r2);
+    assert.ok(fs.existsSync(r1));
+    assert.ok(fs.existsSync(r2));
+    fs.unlinkSync(r1);
+    fs.unlinkSync(r2);
+
+    const bins = engine.resolveBinaries(EXTENSION_ROOT);
+    if (bins.ffmpeg) {
+      const sampleSrc = path.join(tmpDir, 'tone.m4a');
+      execFileSync(bins.ffmpeg, [
+        '-y', '-f', 'lavfi', '-i', 'sine=frequency=440:duration=1',
+        '-c:a', 'aac', sampleSrc
+      ], { stdio: 'ignore' });
+
+      const histFile = path.join(tmpDir, 'history.json');
+      const [c1, c2] = await Promise.all([
+        engine.convertLocalFile({
+          inputPath: sampleSrc,
+          format: 'wav',
+          sampleRate: 48000,
+          outputDir: outDir,
+          extensionRoot: EXTENSION_ROOT,
+          historyFile: histFile
+        }),
+        engine.convertLocalFile({
+          inputPath: sampleSrc,
+          format: 'wav',
+          sampleRate: 48000,
+          outputDir: outDir,
+          extensionRoot: EXTENSION_ROOT,
+          historyFile: histFile
+        })
+      ]);
+      assert.notEqual(c1.entry.filePath, c2.entry.filePath);
+      assert.ok(fs.existsSync(c1.entry.filePath));
+      assert.ok(fs.existsSync(c2.entry.filePath));
+      const leftoverParts = fs.readdirSync(outDir).filter((f) => f.includes('.part.'));
+      assert.equal(leftoverParts.length, 0);
+
+      // Pre-canceled token -> rejects CancelError and writes nothing to history
+      const histPre = path.join(tmpDir, 'hist_cancel.json');
+      const preTok = engine.createCancelToken();
+      preTok.cancel();
+      await assert.rejects(
+        () => engine.convertLocalFile({
+          inputPath: sampleSrc,
+          format: 'wav',
+          outputDir: outDir,
+          extensionRoot: EXTENSION_ROOT,
+          historyFile: histPre,
+          cancelToken: preTok
+        }),
+        (err) => engine.isCancelError(err)
+      );
+      assert.equal(engine.loadHistory(histPre).length, 0);
+    }
+
+    // 2. HTTP downloader: slow stream cancellation, idle timeout, redirect loop, truncated body
+    let mode = 'slow';
+    const srv = http.createServer((req, res) => {
+      if (mode === 'slow') {
+        res.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Content-Length': '100000' });
+        res.write(Buffer.alloc(1024, 65));
+        const iv = setInterval(() => {
+          if (!res.destroyed) res.write(Buffer.alloc(1024, 65));
+        }, 120);
+        res.on('close', () => clearInterval(iv));
+      } else if (mode === 'hang') {
+        // intentionally never send headers/data
+      } else if (mode === 'loop') {
+        res.writeHead(302, { Location: '/loop' });
+        res.end();
+      } else if (mode === 'short') {
+        res.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Content-Length': '5000' });
+        res.end(Buffer.from('short-body'));
+      }
+    });
+
+    await new Promise((resolve) => srv.listen(0, '127.0.0.1', resolve));
+    const port = srv.address().port;
+    try {
+      const dlCancel = path.join(tmpDir, 'dl_cancel.bin');
+      const dlTok = engine.createCancelToken();
+      setTimeout(() => dlTok.cancel(), 80);
+      await assert.rejects(
+        () => engine.downloadDirectFile(`http://127.0.0.1:${port}/file`, dlCancel, null, {}, 5, { cancelToken: dlTok }),
+        (err) => engine.isCancelError(err)
+      );
+      assert.equal(fs.existsSync(dlCancel), false);
+      assert.equal(fs.existsSync(dlCancel + '.part'), false);
+
+      mode = 'hang';
+      const dlTimeout = path.join(tmpDir, 'dl_timeout.bin');
+      await assert.rejects(
+        () => engine.downloadDirectFile(`http://127.0.0.1:${port}/hang`, dlTimeout, null, {}, 5, { idleTimeoutMs: 250 }),
+        /Hết thời gian chờ/
+      );
+      assert.equal(fs.existsSync(dlTimeout + '.part'), false);
+
+      mode = 'loop';
+      await assert.rejects(
+        () => engine.downloadDirectFile(`http://127.0.0.1:${port}/loop`, path.join(tmpDir, 'dl_loop.bin'), null, {}, 2),
+        /Quá nhiều chuyển hướng/
+      );
+
+      mode = 'short';
+      const dlShort = path.join(tmpDir, 'dl_short.bin');
+      await assert.rejects(
+        () => engine.downloadDirectFile(`http://127.0.0.1:${port}/short`, dlShort, null, {}, 5),
+        /ngắt giữa chừng/
+      );
+      assert.equal(fs.existsSync(dlShort), false);
+      assert.equal(fs.existsSync(dlShort + '.part'), false);
+    } finally {
+      await new Promise((resolve) => srv.close(resolve));
+    }
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+
+  // 3. looksLikeAbsolutePath & createLineSplitter
+  assert.equal(engine.looksLikeAbsolutePath('C:\\Users\\a\\b.wav'), true);
+  assert.equal(engine.looksLikeAbsolutePath('/Users/a.wav'), true);
+  assert.equal(engine.looksLikeAbsolutePath('\\\\srv\\x.wav'), true);
+  assert.equal(engine.looksLikeAbsolutePath('[download] 5% of 10MiB'), false);
+
+  const collectedLines = [];
+  const splitter = engine.createLineSplitter((l) => collectedLines.push(l));
+  splitter.push('first\nsec');
+  splitter.push('ond\nC:\\Out\\my_track');
+  splitter.push('.wav');
+  splitter.flush();
+  assert.deepEqual(collectedLines, ['first', 'second', 'C:\\Out\\my_track.wav']);
+
+  // 4. splitLongCaptions strict bounds + monotonic non-overlapping
+  const shortCues = speech.splitLongCaptions([{
+    id: 1,
+    start: 2.0,
+    end: 2.2,
+    text: 'Mot hai ba bon nam sau bay tam chin muoi'
+  }], 12);
+  assert.equal(shortCues.length, 1);
+  assert.equal(shortCues[0].start, 2.0);
+  assert.equal(shortCues[0].end, 2.2);
+
+  const tightCues = speech.splitLongCaptions([{
+    id: 1,
+    start: 10.0,
+    end: 10.45,
+    text: 'Doan thoai hoi nhanh chia ba phan ngan gon hop ly'
+  }], 16);
+  assert.ok(tightCues.length <= 3);
+  for (let i = 0; i < tightCues.length; i++) {
+    assert.ok(tightCues[i].start >= 10.0 && tightCues[i].end <= 10.45);
+    assert.ok(tightCues[i].start <= tightCues[i].end);
+    if (i > 0) assert.equal(tightCues[i].start, tightCues[i - 1].end);
+  }
+  assert.equal(tightCues[tightCues.length - 1].end, 10.45);
+
+  // 5. buildAtempoChain & harmoWorker.num
+  assert.deepEqual(speech.buildAtempoChain(4), ['atempo=2', 'atempo=2']);
+  assert.deepEqual(speech.buildAtempoChain(0.25), ['atempo=0.5', 'atempo=0.5']);
+  assert.deepEqual(speech.buildAtempoChain(1), []);
+  assert.equal(harmoWorker.num('0', 0.85), 0);
+
+  // 6. host.jsx VM tests for Audio AI track insertion + Smart Stabilize In/Out restore
+  const hostCode = fs.readFileSync(path.join(EXTENSION_ROOT, 'jsx', 'host.jsx'), 'utf8');
+  const ctx = {
+    $: { global: {} },
+    JSON: JSON, Math: Math, RegExp: RegExp, String: String, Number: Number, Boolean: Boolean,
+    Date: Date, Error: Error,
+    ProjectItemType: { BIN: 2, CLIP: 1 },
+    Time: function () { this.seconds = 0; this.ticks = '0'; },
+    app: {}
+  };
+  vm.runInNewContext(hostCode, ctx);
+
+  // 6a. Insufficient tracks & no QE -> ok:false, overwriteClip not called, original clip not muted
+  const origClip = {
+    name: 'Voice.wav',
+    start: { seconds: 5, ticks: '5000' },
+    end: { seconds: 9, ticks: '9000' },
+    disabled: false,
+    isSelected: () => true,
+    projectItem: { getMediaPath: () => '/tmp/Voice.wav' }
+  };
+  let overwriteCallsFail = 0;
+  const seq1Track = {
+    videoTracks: { numTracks: 1, 0: { clips: { numItems: 0 } } },
+    audioTracks: {
+      numTracks: 1,
+      0: {
+        clips: { numItems: 1, 0: origClip },
+        isLocked: () => false,
+        overwriteClip: () => { overwriteCallsFail++; }
+      }
+    }
+  };
+  const aiBinChildren = [
+    { getMediaPath: () => '/tmp/stem1.wav', nodeId: 'n1', getInPoint: () => ({ seconds: 0 }), getOutPoint: () => ({ seconds: 3 }) },
+    { getMediaPath: () => '/tmp/stem2.wav', nodeId: 'n2', getInPoint: () => ({ seconds: 0 }), getOutPoint: () => ({ seconds: 3 }) }
+  ];
+  const aiBin = {
+    name: 'SwiftEdit Audio AI',
+    type: 2,
+    children: { numItems: 2, 0: aiBinChildren[0], 1: aiBinChildren[1] }
+  };
+  ctx.app = {
+    enableQE: () => {},
+    project: {
+      activeSequence: seq1Track,
+      rootItem: { children: { numItems: 1, 0: aiBin } },
+      importFiles: () => {}
+    }
+  };
+  const insFail = JSON.parse(ctx.dowstreamInsertAudioAiTracks(JSON.stringify({
+    files: ['/tmp/stem1.wav', '/tmp/stem2.wav'],
+    durationsSec: [3, 3],
+    startSec: 5,
+    baseTrackNumber: 2,
+    muteOriginalClips: true
+  })));
+  assert.equal(insFail.ok, false);
+  assert.match(insFail.error, /Không đủ track Audio trống/);
+  assert.equal(overwriteCallsFail, 0);
+  assert.equal(origClip.disabled, false);
+
+  // 6b. 4 free tracks -> inserts A2 & A3 separately, original clip muted AFTER insertion
+  const events = [];
+  const makeAudioTr = (idx) => {
+    const trackClips = idx === 0 ? [origClip] : [];
+    return {
+      isLocked: () => false,
+      clips: {
+        get numItems() { return trackClips.length; },
+        0: trackClips[0] || null
+      },
+      overwriteClip: (item, ticks) => {
+        events.push(`overwrite:A${idx + 1}:disabled=${origClip.disabled}`);
+        const newCl = {
+          start: { seconds: 5, ticks: String(ticks) },
+          end: { seconds: 8, ticks: '8000' },
+          projectItem: item,
+          remove: () => {}
+        };
+        trackClips.push(newCl);
+        seq4Tracks.audioTracks[idx].clips[trackClips.length - 1] = newCl;
+      }
+    };
+  };
+  const seq4Tracks = {
+    videoTracks: { numTracks: 1, 0: { clips: { numItems: 0 } } },
+    audioTracks: { numTracks: 4 }
+  };
+  seq4Tracks.audioTracks[0] = makeAudioTr(0);
+  seq4Tracks.audioTracks[1] = makeAudioTr(1);
+  seq4Tracks.audioTracks[2] = makeAudioTr(2);
+  seq4Tracks.audioTracks[3] = makeAudioTr(3);
+  ctx.app.project.activeSequence = seq4Tracks;
+
+  const insOk = JSON.parse(ctx.dowstreamInsertAudioAiTracks(JSON.stringify({
+    files: ['/tmp/stem1.wav', '/tmp/stem2.wav'],
+    durationsSec: [3, 3],
+    startSec: 5,
+    baseTrackNumber: 2,
+    muteOriginalClips: true
+  })));
+  assert.equal(insOk.ok, true, JSON.stringify(insOk));
+  assert.deepEqual(insOk.tracks, ['A2', 'A3']);
+  assert.equal(insOk.mutedOriginal, 1);
+  assert.equal(origClip.disabled, true);
+  assert.deepEqual(events, ['overwrite:A2:disabled=false', 'overwrite:A3:disabled=false']);
+
+  // 6c. dowstreamSmartStabilize when createSubsequence throws -> In/Out & track targets restored
+  let curInTicks = '1000';
+  let curOutTicks = '9000';
+  let v0Target = false;
+  let a0Target = true;
+  const stabSeq = {
+    getInPointAsTime: () => ({ ticks: curInTicks }),
+    getOutPointAsTime: () => ({ ticks: curOutTicks }),
+    setInPoint: (t) => { curInTicks = String(t); },
+    setOutPoint: (t) => { curOutTicks = String(t); },
+    createSubsequence: () => { throw new Error('Simulated nest failure'); },
+    videoTracks: {
+      numTracks: 1,
+      0: {
+        isTargeted: () => v0Target,
+        setTargeted: (v) => { v0Target = Boolean(v); },
+        clips: {
+          numItems: 1,
+          0: {
+            name: 'SlowClip.MP4',
+            start: { seconds: 2, ticks: '2000' },
+            end: { seconds: 4, ticks: '4000' },
+            inPoint: { seconds: 0 },
+            outPoint: { seconds: 1 },
+            getSpeed: () => 0.5,
+            isSelected: () => true,
+            components: { numItems: 0 }
+          }
+        }
+      }
+    },
+    audioTracks: {
+      numTracks: 1,
+      0: {
+        isTargeted: () => a0Target,
+        setTargeted: (v) => { a0Target = Boolean(v); },
+        clips: { numItems: 0 }
+      }
+    }
+  };
+  ctx.app.project.activeSequence = stabSeq;
+  const stabErr = JSON.parse(ctx.dowstreamSmartStabilize(JSON.stringify({ smoothness: 50 })));
+  assert.equal(stabErr.ok, false);
+  assert.equal(curInTicks, '1000', 'Sequence InPoint must be restored on createSubsequence failure');
+  assert.equal(curOutTicks, '9000', 'Sequence OutPoint must be restored on createSubsequence failure');
+  assert.equal(v0Target, false, 'Video track target must be restored on createSubsequence failure');
+  assert.equal(a0Target, true, 'Audio track target must be restored on createSubsequence failure');
+
+  // 7. Version sync + zero unsafe innerHTML interpolation in toolkitController.js
+  const pkg = JSON.parse(fs.readFileSync(path.join(EXTENSION_ROOT, '..', 'package.json'), 'utf8'));
+  const manifestXml = fs.readFileSync(path.join(EXTENSION_ROOT, 'CSXS', 'manifest.xml'), 'utf8');
+  const mVer = manifestXml.match(/ExtensionBundleVersion="([^"]+)"/);
+  assert.ok(mVer && mVer[1] === pkg.version, `manifest version (${mVer && mVer[1]}) must match package.json (${pkg.version})`);
+
+  const tkSrc = fs.readFileSync(path.join(EXTENSION_ROOT, 'js', 'toolkitController.js'), 'utf8');
+  assert.equal(/innerHTML\s*=[^\n]*(\+\s*m\.name|\+\s*it\.name|\+\s*res\.itemName)/.test(tkSrc), false);
+});
+
 
 
 

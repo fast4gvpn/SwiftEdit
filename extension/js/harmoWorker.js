@@ -6,6 +6,12 @@
 
 const audioAi = require('./audioAiEngine');
 
+function num(v, d) {
+  if (v === '' || v == null) return d;
+  var n = Number(v);
+  return isFinite(n) ? n : d;
+}
+
 async function main() {
   const [
     inputWav,
@@ -27,15 +33,17 @@ async function main() {
   const st = audioAi.getAudioAiStatus();
   const ort = require(st.paths.ortJs);
 
+  const wetRatio = Math.max(0, Math.min(1, num(wetStr, 0.85)));
+
   await audioAi.runHarmoChronoOnFile({
     inputWav,
     outCleanWav,
     outResidualWav: outResidualWav || null,
     modelTier: modelTier || 'base',
-    wetRatio: Number(wetStr) || 0.85,
+    wetRatio: wetRatio,
     warmth: warmthStr === '1',
-    highpassHz: Number(highpassStr) || 0,
-    presenceDb: Number(presenceStr) || 0,
+    highpassHz: num(highpassStr, 0),
+    presenceDb: num(presenceStr, 0),
     loudnessMode: loudnessMode || 'none',
     ffmpegPath: ffmpegPath || 'ffmpeg',
     ortGlobal: ort,
@@ -46,7 +54,11 @@ async function main() {
   process.stdout.write('DONE\n');
 }
 
-main().catch((err) => {
-  process.stderr.write((err && err.stack) || String(err));
-  process.exit(1);
-});
+if (require.main === module) {
+  main().catch((err) => {
+    process.stderr.write((err && err.stack) || String(err));
+    process.exit(1);
+  });
+}
+
+module.exports = { num };

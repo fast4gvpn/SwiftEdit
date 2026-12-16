@@ -1353,185 +1353,231 @@ function dowstreamSmartStabilize(optionsJson) {
       return _etStringify({ ok: false, error: 'H\u00e3y ch\u1ecdn c\u00e1c clip c\u1ea7n ch\u1ed1ng rung tr\u00ean Timeline.' });
     }
 
+    var prevInTicks = '0';
+    var prevOutTicks = '0';
+    var hasPrevIn = false;
+    var hasPrevOut = false;
+    try {
+      if (seq.getInPointAsTime) {
+        var piT = seq.getInPointAsTime();
+        if (piT && typeof piT.ticks !== 'undefined') {
+          prevInTicks = String(piT.ticks);
+          hasPrevIn = true;
+        }
+      }
+    } catch (_piErr) {}
+    try {
+      if (seq.getOutPointAsTime) {
+        var poT = seq.getOutPointAsTime();
+        if (poT && typeof poT.ticks !== 'undefined') {
+          prevOutTicks = String(poT.ticks);
+          hasPrevOut = true;
+        }
+      }
+    } catch (_poErr) {}
+
     var qeSeq = _etEnsureQE();
     var warpNames = ['AE.ADBE SubspaceStabilizer', 'ADBE SubspaceStabilizer', 'Warp Stabilizer'];
     var directCount = 0;
     var nestedCount = 0;
+    var failed = [];
+    var didTouchInOut = false;
 
-    for (var i = 0; i < selected.length; i++) {
-      var entry = selected[i];
-      var clip = entry.clip;
-      var speed = clip.getSpeed ? Number(clip.getSpeed()) : 1;
-      var reversed = clip.isSpeedReversed ? Boolean(clip.isSpeedReversed()) : false;
-      var isAlreadyNest = Boolean(clip.projectItem && clip.projectItem.isSequence && clip.projectItem.isSequence());
-      var hasTimeRemap = (!isAlreadyNest && !forceNest && Math.abs(speed - 1) <= 0.01 && !reversed) ? _etHasTimeRemapping(clip, seq) : false;
-      var targetEntry = entry;
+    try {
+      for (var i = 0; i < selected.length; i++) {
+        var entry = selected[i];
+        var clip = entry.clip;
+        var speed = clip.getSpeed ? Number(clip.getSpeed()) : 1;
+        var reversed = clip.isSpeedReversed ? Boolean(clip.isSpeedReversed()) : false;
+        var isAlreadyNest = Boolean(clip.projectItem && clip.projectItem.isSequence && clip.projectItem.isSequence());
+        var hasTimeRemap = (!isAlreadyNest && !forceNest && Math.abs(speed - 1) <= 0.01 && !reversed) ? _etHasTimeRemapping(clip, seq) : false;
+        var targetEntry = entry;
+        var didNest = false;
 
-      // Auto-Nest ONLY the selected video clip if speed != 100%, reversed, Time Remapping active, or Force Nest checked
-      if (!isAlreadyNest && (forceNest || Math.abs(speed - 1) > 0.01 || reversed || hasTimeRemap)) {
-        var cStart = clip.start;
-        var cEnd = clip.end;
+        // Auto-Nest ONLY the selected video clip if speed != 100%, reversed, Time Remapping active, or Force Nest checked
+        if (!isAlreadyNest && (forceNest || Math.abs(speed - 1) > 0.01 || reversed || hasTimeRemap)) {
+          var cStart = clip.start;
+          var cEnd = clip.end;
 
-        // Save original track targeting only for tracks that need toggling (reduces Premiere History clutter)
-        var prevVTargets = [];
-        for (var vt = 0; vt < seq.videoTracks.numTracks; vt++) {
-          var vTr = seq.videoTracks[vt];
-          var wasVTarget = vTr.isTargeted ? Boolean(vTr.isTargeted()) : false;
-          var wantVTarget = (vt === entry.trackIndex);
-          prevVTargets.push(wasVTarget);
-          if (vTr.setTargeted && wasVTarget !== wantVTarget) {
-            vTr.setTargeted(wantVTarget, true);
+          // Save original track targeting only for tracks that need toggling (reduces Premiere History clutter)
+          var prevVTargets = [];
+          for (var vt = 0; vt < seq.videoTracks.numTracks; vt++) {
+            var vTr = seq.videoTracks[vt];
+            var wasVTarget = vTr.isTargeted ? Boolean(vTr.isTargeted()) : false;
+            var wantVTarget = (vt === entry.trackIndex);
+            prevVTargets.push(wasVTarget);
+            if (vTr.setTargeted && wasVTarget !== wantVTarget) {
+              vTr.setTargeted(wantVTarget, true);
+            }
           }
-        }
-        var prevATargets = [];
-        for (var at = 0; at < seq.audioTracks.numTracks; at++) {
-          var aTr = seq.audioTracks[at];
-          var wasATarget = aTr.isTargeted ? Boolean(aTr.isTargeted()) : false;
-          prevATargets.push(wasATarget);
-          if (aTr.setTargeted && wasATarget) {
-            aTr.setTargeted(false, true);
+          var prevATargets = [];
+          for (var at = 0; at < seq.audioTracks.numTracks; at++) {
+            var aTr = seq.audioTracks[at];
+            var wasATarget = aTr.isTargeted ? Boolean(aTr.isTargeted()) : false;
+            prevATargets.push(wasATarget);
+            if (aTr.setTargeted && wasATarget) {
+              aTr.setTargeted(false, true);
+            }
           }
-        }
 
-        seq.setInPoint(cStart.ticks);
-        seq.setOutPoint(cEnd.ticks);
-        var subSeq = seq.createSubsequence(false);
-
-        // Restore only tracks whose targeting actually changed
-        for (var vt2 = 0; vt2 < seq.videoTracks.numTracks; vt2++) {
-          var wantRestoreV = prevVTargets[vt2];
-          var curVTarget = seq.videoTracks[vt2].isTargeted ? Boolean(seq.videoTracks[vt2].isTargeted()) : false;
-          if (seq.videoTracks[vt2].setTargeted && curVTarget !== wantRestoreV) {
-            seq.videoTracks[vt2].setTargeted(wantRestoreV, true);
-          }
-        }
-        for (var at2 = 0; at2 < seq.audioTracks.numTracks; at2++) {
-          if (prevATargets[at2] && seq.audioTracks[at2].setTargeted) {
-            seq.audioTracks[at2].setTargeted(true, true);
-          }
-        }
-
-        if (subSeq && subSeq.projectItem) {
-          // Strip all timeline markers copied into the subsequence
+          var subSeq = null;
           try {
-            if (subSeq.markers) {
-              var sm = subSeq.markers.getFirstMarker();
-              var sToDel = [];
-              while (sm) {
-                var sNext = subSeq.markers.getNextMarker(sm);
-                sToDel.push(sm);
-                sm = sNext;
-              }
-              for (var si = 0; si < sToDel.length; si++) {
-                subSeq.markers.deleteMarker(sToDel[si]);
+            didTouchInOut = true;
+            if (seq.setInPoint) seq.setInPoint(String(cStart.ticks));
+            if (seq.setOutPoint) seq.setOutPoint(String(cEnd.ticks));
+            subSeq = seq.createSubsequence(false);
+          } finally {
+            for (var vt2 = 0; vt2 < seq.videoTracks.numTracks; vt2++) {
+              var wantRestoreV = prevVTargets[vt2];
+              var curVTarget = seq.videoTracks[vt2].isTargeted ? Boolean(seq.videoTracks[vt2].isTargeted()) : false;
+              if (seq.videoTracks[vt2].setTargeted && curVTarget !== wantRestoreV) {
+                try { seq.videoTracks[vt2].setTargeted(wantRestoreV, true); } catch (_vtErr) {}
               }
             }
-          } catch (_mkErr) {}
+            for (var at2 = 0; at2 < seq.audioTracks.numTracks; at2++) {
+              if (prevATargets[at2] && seq.audioTracks[at2].setTargeted) {
+                try { seq.audioTracks[at2].setTargeted(true, true); } catch (_atErr) {}
+              }
+            }
+          }
 
-          // Extra guard: strip any accidental audio clips inside the nest subsequence
-          try {
-            for (var sat = 0; sat < subSeq.audioTracks.numTracks; sat++) {
-              var sAud = subSeq.audioTracks[sat];
-              for (var sac = sAud.clips.numItems - 1; sac >= 0; sac--) {
-                if (sAud.clips[sac] && sAud.clips[sac].remove) {
-                  sAud.clips[sac].remove(false, false);
+          if (subSeq && subSeq.projectItem) {
+            // Strip all timeline markers copied into the subsequence
+            try {
+              if (subSeq.markers) {
+                var sm = subSeq.markers.getFirstMarker();
+                var sToDel = [];
+                while (sm) {
+                  var sNext = subSeq.markers.getNextMarker(sm);
+                  sToDel.push(sm);
+                  sm = sNext;
+                }
+                for (var si = 0; si < sToDel.length; si++) {
+                  subSeq.markers.deleteMarker(sToDel[si]);
                 }
               }
-            }
-          } catch (_stripErr) {}
+            } catch (_mkErr) {}
 
-          subSeq.name = 'Nest_Stabilize_' + clip.name;
-          try {
-            var nestBin = _dsFindOrCreateBin('SwiftEdit Stabilize Nests');
-            if (nestBin && subSeq.projectItem && subSeq.projectItem.moveBin) {
-              subSeq.projectItem.moveBin(nestBin);
-            }
-          } catch (_nbErr) {}
-
-          // Strip audio channel mapping from subsequence item so overwriteClip inserts VIDEO ONLY (zero Lock Track steps!)
-          var mappedZeroAudio = false;
-          try {
-            if (subSeq.projectItem.getAudioChannelMapping && subSeq.projectItem.setAudioChannelMapping) {
-              var chMap = subSeq.projectItem.getAudioChannelMapping();
-              if (chMap) {
-                chMap.audioClipsNumber = 0;
-                subSeq.projectItem.setAudioChannelMapping(chMap);
-                mappedZeroAudio = true;
-              }
-            }
-          } catch (_mapErr) {
-            mappedZeroAudio = false;
-          }
-
-          // Fallback lock ONLY if setAudioChannelMapping is unsupported on this Premiere version
-          var lockedAudioIndices = [];
-          if (!mappedZeroAudio) {
-            var cStartSec = Number(cStart.seconds);
-            var cEndSec = Number(cEnd.seconds);
-            for (var al = 0; al < seq.audioTracks.numTracks; al++) {
-              var aLk = seq.audioTracks[al];
-              var alreadyALocked = aLk.isLocked ? Boolean(aLk.isLocked()) : false;
-              if (!alreadyALocked && aLk.setLocked) {
-                var hasOverlapA = false;
-                for (var aci = 0; aci < aLk.clips.numItems; aci++) {
-                  var aOv = aLk.clips[aci];
-                  if (aOv && Number(aOv.end.seconds) > cStartSec + 0.01 && Number(aOv.start.seconds) < cEndSec - 0.01) {
-                    hasOverlapA = true;
-                    break;
+            // Extra guard: strip any accidental audio clips inside the nest subsequence
+            try {
+              for (var sat = 0; sat < subSeq.audioTracks.numTracks; sat++) {
+                var sAud = subSeq.audioTracks[sat];
+                for (var sac = sAud.clips.numItems - 1; sac >= 0; sac--) {
+                  if (sAud.clips[sac] && sAud.clips[sac].remove) {
+                    sAud.clips[sac].remove(false, false);
                   }
                 }
-                if (hasOverlapA) {
-                  try { aLk.setLocked(1); lockedAudioIndices.push(al); } catch (_ae1) {}
+              }
+            } catch (_stripErr) {}
+
+            subSeq.name = 'Nest_Stabilize_' + clip.name;
+            try {
+              var nestBin = _dsFindOrCreateBin('SwiftEdit Stabilize Nests');
+              if (nestBin && subSeq.projectItem && subSeq.projectItem.moveBin) {
+                subSeq.projectItem.moveBin(nestBin);
+              }
+            } catch (_nbErr) {}
+
+            // Strip audio channel mapping from subsequence item so overwriteClip inserts VIDEO ONLY (zero Lock Track steps!)
+            var mappedZeroAudio = false;
+            try {
+              if (subSeq.projectItem.getAudioChannelMapping && subSeq.projectItem.setAudioChannelMapping) {
+                var chMap = subSeq.projectItem.getAudioChannelMapping();
+                if (chMap) {
+                  chMap.audioClipsNumber = 0;
+                  subSeq.projectItem.setAudioChannelMapping(chMap);
+                  mappedZeroAudio = true;
+                }
+              }
+            } catch (_mapErr) {
+              mappedZeroAudio = false;
+            }
+
+            // Fallback lock ONLY if setAudioChannelMapping is unsupported on this Premiere version
+            var lockedAudioIndices = [];
+            if (!mappedZeroAudio) {
+              var cStartSec = Number(cStart.seconds);
+              var cEndSec = Number(cEnd.seconds);
+              for (var al = 0; al < seq.audioTracks.numTracks; al++) {
+                var aLk = seq.audioTracks[al];
+                var alreadyALocked = aLk.isLocked ? Boolean(aLk.isLocked()) : false;
+                if (!alreadyALocked && aLk.setLocked) {
+                  var hasOverlapA = false;
+                  for (var aci = 0; aci < aLk.clips.numItems; aci++) {
+                    var aOv = aLk.clips[aci];
+                    if (aOv && Number(aOv.end.seconds) > cStartSec + 0.01 && Number(aOv.start.seconds) < cEndSec - 0.01) {
+                      hasOverlapA = true;
+                      break;
+                    }
+                  }
+                  if (hasOverlapA) {
+                    try { aLk.setLocked(1); lockedAudioIndices.push(al); } catch (_ae1) {}
+                  }
                 }
               }
             }
-          }
 
-          try {
-            entry.track.overwriteClip(subSeq.projectItem, String(cStart.ticks));
-          } finally {
-            for (var al2 = 0; al2 < lockedAudioIndices.length; al2++) {
-              try { seq.audioTracks[lockedAudioIndices[al2]].setLocked(0); } catch (_ae2) {}
-            }
-          }
-
-          // Remove any empty nested audio clip Premiere may have placed on an unlocked/new audio track
-          try {
-            var subNodeId = subSeq.projectItem.nodeId || '';
-            for (var sat2 = 0; sat2 < seq.audioTracks.numTracks; sat2++) {
-              var sTr2 = seq.audioTracks[sat2];
-              for (var sac2 = sTr2.clips.numItems - 1; sac2 >= 0; sac2--) {
-                var aCand = sTr2.clips[sac2];
-                if (!aCand || !aCand.projectItem) continue;
-                var isSameNest = (subNodeId && aCand.projectItem.nodeId === subNodeId) ||
-                  (String(aCand.start.ticks) === String(cStart.ticks) && String(aCand.name || '').indexOf('Nest_Stabilize_') === 0);
-                if (isSameNest && aCand.remove) {
-                  aCand.remove(false, false);
-                }
+            try {
+              entry.track.overwriteClip(subSeq.projectItem, String(cStart.ticks));
+            } finally {
+              for (var al2 = 0; al2 < lockedAudioIndices.length; al2++) {
+                try { seq.audioTracks[lockedAudioIndices[al2]].setLocked(0); } catch (_ae2) {}
               }
             }
-          } catch (_rmAudErr) {}
 
-          for (var m = 0; m < entry.track.clips.numItems; m++) {
-            if (String(entry.track.clips[m].start.ticks) === String(cStart.ticks)) {
-              targetEntry = { clip: entry.track.clips[m], trackIndex: entry.trackIndex };
-              nestedCount++;
-              break;
+            // Remove any empty nested audio clip Premiere may have placed on an unlocked/new audio track
+            try {
+              var subNodeId = subSeq.projectItem.nodeId || '';
+              for (var sat2 = 0; sat2 < seq.audioTracks.numTracks; sat2++) {
+                var sTr2 = seq.audioTracks[sat2];
+                for (var sac2 = sTr2.clips.numItems - 1; sac2 >= 0; sac2--) {
+                  var aCand = sTr2.clips[sac2];
+                  if (!aCand || !aCand.projectItem) continue;
+                  var isSameNest = (subNodeId && aCand.projectItem.nodeId === subNodeId) ||
+                    (String(aCand.start.ticks) === String(cStart.ticks) && String(aCand.name || '').indexOf('Nest_Stabilize_') === 0);
+                  if (isSameNest && aCand.remove) {
+                    aCand.remove(false, false);
+                  }
+                }
+              }
+            } catch (_rmAudErr) {}
+
+            for (var m = 0; m < entry.track.clips.numItems; m++) {
+              if (String(entry.track.clips[m].start.ticks) === String(cStart.ticks)) {
+                targetEntry = { clip: entry.track.clips[m], trackIndex: entry.trackIndex };
+                didNest = true;
+                break;
+              }
             }
           }
         }
-      } else {
-        directCount++;
-      }
 
-      var warpComp = _etAddEffectIfMissing(qeSeq, targetEntry, warpNames, 'Warp Stabilizer', false);
-      if (warpComp) {
-        var pSmooth = _etFindProp(warpComp, ['Smoothness']);
-        if (pSmooth) pSmooth.setValue(smoothness, true);
+        var warpComp = _etAddEffectIfMissing(qeSeq, targetEntry, warpNames, 'Warp Stabilizer', false);
+        if (warpComp) {
+          var pSmooth = _etFindProp(warpComp, ['Smoothness']);
+          if (pSmooth) pSmooth.setValue(smoothness, true);
+          if (didNest) nestedCount++;
+          else directCount++;
+        } else {
+          failed.push(String(clip.name || ('Clip #' + (i + 1))));
+        }
+      }
+    } finally {
+      if (didTouchInOut) {
+        try { if (seq.setInPoint) seq.setInPoint('0'); } catch (_rIn0) {}
+        try { if (hasPrevOut && seq.setOutPoint) seq.setOutPoint(prevOutTicks); } catch (_rOut) {}
+        try { if (hasPrevIn && seq.setInPoint) seq.setInPoint(prevInTicks); } catch (_rIn) {}
       }
     }
 
-    return _etStringify({ ok: true, directCount: directCount, nestedCount: nestedCount });
+    if ((directCount + nestedCount) === 0) {
+      return _etStringify({
+        ok: false,
+        error: 'Kh\u00f4ng th\u1ec3 g\u1eafn Warp Stabilizer cho clip \u0111\u00e3 ch\u1ecdn: ' + failed.join(', '),
+        failed: failed
+      });
+    }
+    return _etStringify({ ok: true, directCount: directCount, nestedCount: nestedCount, failed: failed });
   } catch (e) {
     return _etStringify({ ok: false, error: String(e) });
   }
@@ -2586,11 +2632,18 @@ function dowstreamGetSelectedClipForSilence(optionsJson) {
       var rawEnd = Number(clip.end.seconds);
       var rawIn = Number(clip.inPoint.seconds);
       var rawOut = Number(clip.outPoint.seconds);
+      var clipSpeed = 1;
+      try {
+        if (clip.getSpeed) {
+          var sp0 = Math.abs(Number(clip.getSpeed()));
+          if (isFinite(sp0) && sp0 > 0.01) clipSpeed = sp0;
+        }
+      } catch (_spErr) {}
       var effStart = ioRange ? Math.max(rawStart, ioRange.inSec) : rawStart;
       var effEnd = ioRange ? Math.min(rawEnd, ioRange.outSec) : rawEnd;
       if (effEnd <= effStart + 0.05) continue;
-      var effIn = rawIn + (effStart - rawStart);
-      var effOut = Math.max(effIn + 0.05, rawOut - (rawEnd - effEnd));
+      var effIn = rawIn + (effStart - rawStart) * clipSpeed;
+      var effOut = Math.max(effIn + 0.05, rawOut - (rawEnd - effEnd) * clipSpeed);
       clips.push({
         name: clip.name,
         filePath: mediaPath,
@@ -3527,17 +3580,34 @@ function dowstreamGetAudioForSubtitles(optionsJson) {
       var cEnd = Number(cl.end.seconds);
       var cIn = Number(cl.inPoint.seconds);
       var cOut = Number(cl.outPoint.seconds);
+      var speed = 1;
+      try {
+        if (cl.getSpeed) {
+          var spVal = Math.abs(Number(cl.getSpeed()));
+          if (isFinite(spVal) && spVal > 0.01) speed = spVal;
+        }
+      } catch (_spSubErr) {}
+      var reversed = false;
+      try {
+        reversed = cl.isSpeedReversed ? Boolean(cl.isSpeedReversed()) : false;
+      } catch (_revSubErr) {}
+      var timeRemap = _etHasTimeRemapping(cl, seq);
 
       if (rangeIn >= 0 && rangeOut > rangeIn) {
         if (cEnd <= rangeIn || cStart >= rangeOut) continue;
         if (cStart < rangeIn) {
-          cIn += (rangeIn - cStart);
+          var headDelta = (rangeIn - cStart) * speed;
+          if (reversed) cOut -= headDelta;
+          else cIn += headDelta;
           cStart = rangeIn;
         }
         if (cEnd > rangeOut) {
-          cOut -= (cEnd - rangeOut);
+          var tailDelta = (cEnd - rangeOut) * speed;
+          if (reversed) cIn += tailDelta;
+          else cOut -= tailDelta;
           cEnd = rangeOut;
         }
+        if (cOut < cIn + 0.05) cOut = cIn + 0.05;
       }
 
       if (cEnd <= cStart) continue;
@@ -3548,7 +3618,10 @@ function dowstreamGetAudioForSubtitles(optionsJson) {
         clipStartSec: cStart,
         clipEndSec: cEnd,
         inPointSec: cIn,
-        outPointSec: cOut
+        outPointSec: cOut,
+        speed: speed,
+        reversed: reversed,
+        timeRemap: timeRemap
       });
     }
 
@@ -3897,6 +3970,72 @@ function dowstreamSyncSubtitlesFromTimeline(payloadJson) {
   }
 }
 
+function _etNormPath(p) {
+  return String(p || '').replace(/\\/g, '/').toLowerCase();
+}
+
+function _etAudioTrackIsFree(track, sSec, eSec) {
+  if (!track || !track.clips) return false;
+  for (var c = 0; c < track.clips.numItems; c++) {
+    var cl = track.clips[c];
+    if (!cl) continue;
+    var cs = cl.start ? Number(cl.start.seconds) : 0;
+    var ce = cl.end ? Number(cl.end.seconds) : cs;
+    if (ce > sSec + 0.01 && cs < eSec - 0.01) return false;
+  }
+  return true;
+}
+
+function _etFindAudioClipByKey(seq, trackIndex, startTicks) {
+  if (!seq || !seq.audioTracks || trackIndex < 0 || trackIndex >= seq.audioTracks.numTracks) return null;
+  var tr = seq.audioTracks[trackIndex];
+  if (!tr || !tr.clips) return null;
+  for (var c = 0; c < tr.clips.numItems; c++) {
+    var cl = tr.clips[c];
+    if (cl && cl.start && String(cl.start.ticks) === String(startTicks)) return cl;
+  }
+  return null;
+}
+
+function _etFindInsertedAudioClip(track, startSec, pItem, normFp) {
+  if (!track || !track.clips) return null;
+  var pNodeId = (pItem && pItem.nodeId) ? String(pItem.nodeId) : '';
+  for (var c = track.clips.numItems - 1; c >= 0; c--) {
+    var cl = track.clips[c];
+    if (!cl || !cl.start) continue;
+    if (Math.abs(Number(cl.start.seconds) - startSec) >= 0.05) continue;
+    var clItem = cl.projectItem;
+    if (!clItem) continue;
+    if (clItem === pItem) return cl;
+    if (pNodeId && clItem.nodeId && String(clItem.nodeId) === pNodeId) return cl;
+    if (normFp && clItem.getMediaPath && _etNormPath(clItem.getMediaPath()) === normFp) return cl;
+  }
+  return null;
+}
+
+function _etAssignAudioAiTracks(seq, files, durations, baseTrackIdx, startSec) {
+  var usedTracks = {};
+  var assigned = [];
+  var missing = 0;
+  for (var i = 0; i < files.length; i++) {
+    var dur = durations[i];
+    var chosen = -1;
+    for (var t = baseTrackIdx + i; t < seq.audioTracks.numTracks; t++) {
+      if (usedTracks[t]) continue;
+      var aTr = seq.audioTracks[t];
+      if (!aTr || !aTr.overwriteClip) continue;
+      if (aTr.isLocked && aTr.isLocked()) continue;
+      if (!_etAudioTrackIsFree(aTr, startSec, startSec + dur)) continue;
+      chosen = t;
+      usedTracks[t] = true;
+      break;
+    }
+    if (chosen < 0) missing++;
+    assigned.push(chosen);
+  }
+  return { assigned: assigned, missing: missing };
+}
+
 function dowstreamInsertAudioAiTracks(payloadJson) {
   try {
     var seq = app.project ? app.project.activeSequence : null;
@@ -3909,11 +4048,17 @@ function dowstreamInsertAudioAiTracks(payloadJson) {
     var startSec = Number(payload.startSec) || 0;
     var baseTrackIdx = Math.max(0, (Number(payload.baseTrackNumber) || 2) - 1);
     var muteOriginal = Boolean(payload.muteOriginalClips);
+    var durationsSec = payload.durationsSec || [];
 
+    // Snapshot selected audio clips before any modification; never mute before insertion succeeds
+    var origSnaps = [];
     if (muteOriginal) {
       var selAudio = _etGetSelectedClips(seq, 'audio');
       for (var s = 0; s < selAudio.length; s++) {
-        try { selAudio[s].clip.disabled = true; } catch (_mErr) {}
+        origSnaps.push({
+          trackIndex: selAudio[s].trackIndex,
+          startTicks: String(selAudio[s].clip.start.ticks)
+        });
       }
     }
 
@@ -3921,26 +4066,121 @@ function dowstreamInsertAudioAiTracks(payloadJson) {
     app.project.importFiles(files, true, bin, false);
 
     var pathMap = {};
-    for (var b = 0; b < bin.children.numItems; b++) {
-      var ch = bin.children[b];
-      if (ch && ch.getMediaPath) pathMap[ch.getMediaPath()] = ch;
+    if (bin && bin.children) {
+      for (var b = 0; b < bin.children.numItems; b++) {
+        var ch = bin.children[b];
+        if (ch && ch.getMediaPath) {
+          pathMap[_etNormPath(ch.getMediaPath())] = ch;
+        }
+      }
+    }
+
+    var pItems = [];
+    var normPaths = [];
+    var durations = [];
+    for (var fi = 0; fi < files.length; fi++) {
+      var nfp = _etNormPath(files[fi]);
+      var pItem = pathMap[nfp];
+      if (!pItem) {
+        return _etStringify({
+          ok: false,
+          error: 'Kh\u00f4ng import \u0111\u01b0\u1ee3c file v\u00e0o Project: ' + String(files[fi])
+        });
+      }
+      var dur = Number(durationsSec[fi]);
+      if (!isFinite(dur) || dur <= 0) {
+        dur = 0;
+        try {
+          if (pItem.getOutPoint && pItem.getInPoint) {
+            var oPt = pItem.getOutPoint();
+            var iPt = pItem.getInPoint();
+            if (oPt && iPt) dur = Number(oPt.seconds) - Number(iPt.seconds);
+          }
+        } catch (_durErr) {}
+        if (!isFinite(dur) || dur <= 0) dur = 0.1;
+      }
+      pItems.push(pItem);
+      normPaths.push(nfp);
+      durations.push(dur);
+    }
+
+    var plan = _etAssignAudioAiTracks(seq, files, durations, baseTrackIdx, startSec);
+    if (plan.missing > 0) {
+      var needed = Math.max(plan.missing, (baseTrackIdx + files.length) - seq.audioTracks.numTracks);
+      try {
+        var q = _etEnsureQE();
+        if (q && q.addTracks) {
+          q.addTracks(0, seq.videoTracks.numTracks, needed, 1, seq.audioTracks.numTracks, 0, 0, 0);
+        }
+      } catch (_addTrErr) {}
+      plan = _etAssignAudioAiTracks(seq, files, durations, baseTrackIdx, startSec);
+    }
+
+    if (plan.missing > 0) {
+      return _etStringify({
+        ok: false,
+        error: 'Kh\u00f4ng \u0111\u1ee7 track Audio tr\u1ed1ng t\u1eeb A' + (baseTrackIdx + 1) + ' \u0111\u1ec3 ch\u00e8n ' + files.length + ' file m\u00e0 kh\u00f4ng ghi \u0111\u00e8 (thi\u1ebfu ' + plan.missing + ' track).'
+      });
     }
 
     var sTime = _etMakeTime(startSec);
     var insertedTracks = [];
+    var insertedRecords = [];
     for (var i = 0; i < files.length; i++) {
-      var fp = files[i];
-      var pItem = pathMap[fp];
-      if (!pItem) continue;
-      var tIdx = Math.min(seq.audioTracks.numTracks - 1, baseTrackIdx + i);
+      var tIdx = plan.assigned[i];
       var aTrack = seq.audioTracks[tIdx];
-      if (aTrack && aTrack.overwriteClip) {
-        aTrack.overwriteClip(pItem, String(sTime.ticks));
-        insertedTracks.push('A' + (tIdx + 1));
+      aTrack.overwriteClip(pItems[i], String(sTime.ticks));
+      var verifiedClip = _etFindInsertedAudioClip(aTrack, startSec, pItems[i], normPaths[i]);
+      if (!verifiedClip) {
+        for (var rb = insertedRecords.length - 1; rb >= 0; rb--) {
+          try {
+            if (insertedRecords[rb].clip && insertedRecords[rb].clip.remove) {
+              insertedRecords[rb].clip.remove(false, false);
+            }
+          } catch (_rbErr) {}
+        }
+        return _etStringify({
+          ok: false,
+          error: 'Ch\u00e8n file l\u00ean track A' + (tIdx + 1) + ' th\u1ea5t b\u1ea1i, \u0111\u00e3 kh\u00f4i ph\u1ee5c timeline.'
+        });
+      }
+      insertedRecords.push({
+        trackIndex: tIdx,
+        startTicks: String(verifiedClip.start.ticks),
+        clip: verifiedClip
+      });
+      insertedTracks.push('A' + (tIdx + 1));
+    }
+
+    var mutedOriginal = 0;
+    if (muteOriginal && origSnaps.length) {
+      for (var osIdx = 0; osIdx < origSnaps.length; osIdx++) {
+        var snap = origSnaps[osIdx];
+        var skipSame = false;
+        for (var ir = 0; ir < insertedRecords.length; ir++) {
+          if (insertedRecords[ir].trackIndex === snap.trackIndex &&
+              insertedRecords[ir].startTicks === snap.startTicks) {
+            skipSame = true;
+            break;
+          }
+        }
+        if (skipSame) continue;
+        var origClip = _etFindAudioClipByKey(seq, snap.trackIndex, snap.startTicks);
+        if (origClip) {
+          try {
+            origClip.disabled = true;
+            mutedOriginal++;
+          } catch (_mErr) {}
+        }
       }
     }
 
-    return _etStringify({ ok: true, inserted: insertedTracks.length, tracks: insertedTracks });
+    return _etStringify({
+      ok: true,
+      inserted: insertedTracks.length,
+      tracks: insertedTracks,
+      mutedOriginal: mutedOriginal
+    });
   } catch (e) {
     return _etStringify({ ok: false, error: String(e) });
   }

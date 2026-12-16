@@ -6,6 +6,7 @@
 const fs = require('fs');
 const path = require('path');
 const os = require('os');
+const http = require('http');
 const https = require('https');
 const { execFile, spawn } = require('child_process');
 const { HarmoChronoProcessor, SAMPLE_RATE } = require('./harmoChronoRunner');
@@ -56,29 +57,82 @@ function getAudioAiStatus() {
   };
 }
 
-function downloadFileWithRedirects(url, destPath, onProgress) {
+function downloadFileWithRedirects(url, destPath, onProgress, idleTimeoutMs = 60000) {
   return new Promise((resolve, reject) => {
     fs.mkdirSync(path.dirname(destPath), { recursive: true });
     const tmpPath = destPath + '.tmp';
+    let settled = false;
+    let activeReq = null;
+    let activeRes = null;
+    let activeOut = null;
+
+    const cleanupTmp = () => {
+      if (activeOut) {
+        try { activeOut.destroy(); } catch (_) {}
+        activeOut = null;
+      }
+      if (fs.existsSync(tmpPath)) {
+        try { fs.unlinkSync(tmpPath); } catch (_) {}
+      }
+    };
+
+    const fail = (err) => {
+      if (settled) return;
+      settled = true;
+      if (activeReq && !activeReq.destroyed) {
+        try { activeReq.destroy(); } catch (_) {}
+      }
+      if (activeRes && !activeRes.destroyed) {
+        try { activeRes.destroy(); } catch (_) {}
+      }
+      cleanupTmp();
+      reject(err);
+    };
 
     function fetchUrl(targetUrl, depth) {
-      if (depth > 6) return reject(new Error('Quá nhiều chuyển hướng khi tải: ' + url));
-      https.get(targetUrl, { headers: { 'User-Agent': 'SwiftEdit/2.0' } }, (res) => {
+      if (settled) return;
+      if (depth > 6) {
+        fail(new Error('Quá nhiều chuyển hướng khi tải: ' + url));
+        return;
+      }
+      let parsed;
+      try {
+        parsed = new URL(targetUrl);
+      } catch (uErr) {
+        fail(uErr);
+        return;
+      }
+      const client = parsed.protocol === 'https:' ? https : http;
+      const req = client.get(targetUrl, { headers: { 'User-Agent': 'SwiftEdit/2.0' } }, (res) => {
+        activeRes = res;
+        if (settled) {
+          res.resume();
+          return;
+        }
         if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
           res.resume();
           const nextUrl = res.headers.location.startsWith('http')
             ? res.headers.location
             : new URL(res.headers.location, targetUrl).toString();
-          return fetchUrl(nextUrl, depth + 1);
+          fetchUrl(nextUrl, depth + 1);
+          return;
         }
-        if (res.statusCode !== 200) {
+        if (res.statusCode !== 200 && res.statusCode !== 206) {
           res.resume();
-          return reject(new Error('Tải thất bại HTTP ' + res.statusCode + ': ' + targetUrl));
+          fail(new Error('Tải thất bại HTTP ' + res.statusCode + ': ' + targetUrl));
+          return;
         }
         const total = Number(res.headers['content-length']) || 0;
         let received = 0;
         const out = fs.createWriteStream(tmpPath);
+        activeOut = out;
+
+        res.on('error', fail);
+        res.on('aborted', () => fail(new Error('Kết nối tải model bị ngắt giữa chừng: ' + targetUrl)));
+        out.on('error', fail);
+
         res.on('data', (chunk) => {
+          if (settled) return;
           received += chunk.length;
           if (onProgress && total > 0) {
             onProgress(Math.round((received / total) * 100), received, total);
@@ -86,16 +140,38 @@ function downloadFileWithRedirects(url, destPath, onProgress) {
         });
         res.pipe(out);
         out.on('finish', () => {
-          out.close(() => {
-            fs.renameSync(tmpPath, destPath);
-            resolve(destPath);
+          if (settled) return;
+          out.close((closeErr) => {
+            activeOut = null;
+            if (settled) {
+              cleanupTmp();
+              return;
+            }
+            if (closeErr) {
+              fail(closeErr);
+              return;
+            }
+            if (total > 0 && received !== total) {
+              fail(new Error('Tải file bị thiếu dung lượng (' + received + '/' + total + ' bytes)'));
+              return;
+            }
+            try {
+              fs.renameSync(tmpPath, destPath);
+              settled = true;
+              resolve(destPath);
+            } catch (renErr) {
+              fail(renErr);
+            }
           });
         });
-        out.on('error', (err) => {
-          try { if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath); } catch (_) {}
-          reject(err);
-        });
-      }).on('error', reject);
+      });
+      activeReq = req;
+      req.setTimeout(idleTimeoutMs, () => {
+        const tErr = new Error('Hết thời gian chờ mạng khi tải: ' + targetUrl);
+        try { req.destroy(tErr); } catch (_) {}
+        fail(tErr);
+      });
+      req.on('error', fail);
     }
     fetchUrl(url, 0);
   });
@@ -386,29 +462,35 @@ async function runHarmoChronoOnFile({
     graphOptimizationLevel: 'all'
   });
 
-  const proc = new HarmoChronoProcessor(sess, ortGlobal, meta);
-  const samples = readWavMono48kFloat32(inputWav);
-  const { clean, residual } = await proc.processBuffer(samples, wetRatio, onProgress);
+  try {
+    const proc = new HarmoChronoProcessor(sess, ortGlobal, meta);
+    const samples = readWavMono48kFloat32(inputWav);
+    const { clean, residual } = await proc.processBuffer(samples, wetRatio, onProgress);
 
-  const needsPost = Boolean(warmth || Number(highpassHz) > 0 || Math.abs(Number(presenceDb) || 0) >= 0.2 || (loudnessMode && loudnessMode !== 'none'));
-  const rawCleanOut = needsPost ? outCleanWav + '.pre_eq.wav' : outCleanWav;
-  writeWavMono48kFromFloat32(rawCleanOut, clean, SAMPLE_RATE);
-  if (needsPost) {
-    await applyVoiceWarmthEq({
-      inputWav: rawCleanOut,
-      outputWav: outCleanWav,
-      ffmpegPath,
-      warmth,
-      highpassHz: warmth && !Number(highpassHz) ? 80 : Number(highpassHz) || 0,
-      presenceDb: warmth && !Number(presenceDb) ? 2.0 : Number(presenceDb) || 0,
-      loudnessMode: loudnessMode || 'none'
-    });
-    try { fs.unlinkSync(rawCleanOut); } catch (_) {}
+    const needsPost = Boolean(warmth || Number(highpassHz) > 0 || Math.abs(Number(presenceDb) || 0) >= 0.2 || (loudnessMode && loudnessMode !== 'none'));
+    const rawCleanOut = needsPost ? outCleanWav + '.pre_eq.wav' : outCleanWav;
+    writeWavMono48kFromFloat32(rawCleanOut, clean, SAMPLE_RATE);
+    if (needsPost) {
+      await applyVoiceWarmthEq({
+        inputWav: rawCleanOut,
+        outputWav: outCleanWav,
+        ffmpegPath,
+        warmth,
+        highpassHz: warmth && !Number(highpassHz) ? 80 : Number(highpassHz) || 0,
+        presenceDb: warmth && !Number(presenceDb) ? 2.0 : Number(presenceDb) || 0,
+        loudnessMode: loudnessMode || 'none'
+      });
+      try { fs.unlinkSync(rawCleanOut); } catch (_) {}
+    }
+    if (outResidualWav) {
+      writeWavMono48kFromFloat32(outResidualWav, residual, SAMPLE_RATE);
+    }
+    return { cleanWav: outCleanWav, residualWav: outResidualWav };
+  } finally {
+    if (sess && typeof sess.release === 'function') {
+      try { await sess.release(); } catch (_) {}
+    }
   }
-  if (outResidualWav) {
-    writeWavMono48kFromFloat32(outResidualWav, residual, SAMPLE_RATE);
-  }
-  return { cleanWav: outCleanWav, residualWav: outResidualWav };
 }
 
 async function runSpeakerSeparation({ inputWav, outDir, ffmpegPath = 'ffmpeg', onProgress }) {
@@ -464,18 +546,27 @@ async function runMusicSeparation({ inputWav, outDir, ffmpegPath = 'ffmpeg', onP
   };
 }
 
-function findSystemNode() {
+const cachedNodeByPref = new Map();
+
+function findSystemNode(preferredPath) {
+  const prefKey = String(preferredPath || '');
+  if (cachedNodeByPref.has(prefKey)) {
+    return cachedNodeByPref.get(prefKey);
+  }
   const { execFileSync } = require('child_process');
-  const candidates = process.platform === 'win32'
+  const defaults = process.platform === 'win32'
     ? ['node', 'C:\\Program Files\\nodejs\\node.exe', 'C:\\Program Files (x86)\\nodejs\\node.exe']
     : ['/opt/homebrew/bin/node', '/usr/local/bin/node', 'node'];
+  const candidates = prefKey ? [prefKey].concat(defaults.filter((d) => d !== prefKey)) : defaults;
   for (const c of candidates) {
     try {
       if (c.includes(path.sep) && !fs.existsSync(c)) continue;
-      execFileSync(c, ['--version'], { stdio: 'ignore' });
+      execFileSync(c, ['--version'], { stdio: 'ignore', timeout: 3000 });
+      cachedNodeByPref.set(prefKey, c);
       return c;
     } catch (_) {}
   }
+  cachedNodeByPref.set(prefKey, null);
   return null;
 }
 
@@ -490,10 +581,11 @@ function runHarmoChronoAsync({
   presenceDb = 0,
   loudnessMode = 'none',
   ffmpegPath = 'ffmpeg',
+  nodePath = '',
   loadOrtFallback,
   onProgress
 }) {
-  const nodeBin = findSystemNode();
+  const nodeBin = findSystemNode(nodePath);
   const workerPath = path.join(__dirname, 'harmoWorker.js');
   if (nodeBin && fs.existsSync(workerPath)) {
     return new Promise((resolve, reject) => {

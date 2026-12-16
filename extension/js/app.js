@@ -88,6 +88,15 @@
     return document.getElementById(id);
   }
 
+  function escapeHtml(s) {
+    return String(s == null ? '' : s)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  }
+
   function startLocalEmbedServer() {
     if (!hasNode || !nodeHttp || state.localEmbedPort) return;
     try {
@@ -139,17 +148,54 @@
           return;
         }
         if (reqUrl.pathname === '/api/hotkey-fired' && req.method === 'POST') {
+          if (req.headers.origin) {
+            res.writeHead(403, { 'Content-Type': 'application/json' });
+            res.end('{"error":"Forbidden origin"}');
+            return;
+          }
+          var ctype = String(req.headers['content-type'] || '').toLowerCase();
+          if (ctype.indexOf('application/json') === -1) {
+            res.writeHead(415, { 'Content-Type': 'application/json' });
+            res.end('{"error":"Unsupported Media Type"}');
+            return;
+          }
           var bodyRaw = '';
-          req.on('data', function (c) { bodyRaw += c; });
+          var bodyBytes = 0;
+          var tooLarge = false;
+          req.on('data', function (c) {
+            if (tooLarge) return;
+            bodyBytes += (c && c.length) || 0;
+            if (bodyBytes > 4096) {
+              tooLarge = true;
+              res.writeHead(413, { 'Content-Type': 'application/json' });
+              res.end('{"error":"Payload Too Large"}');
+              req.destroy();
+              return;
+            }
+            bodyRaw += c;
+          });
           req.on('end', function () {
-            res.writeHead(200, { 'Content-Type': 'application/json' });
-            res.end('{"ok":true}');
+            if (tooLarge) return;
             try {
               var payload = JSON.parse(bodyRaw || '{}');
+              var hasId = payload && typeof payload.id === 'string' && payload.id.length > 0 && payload.id.length <= 64;
+              var hasCombo = payload && typeof payload.combo === 'string' && payload.combo.length > 0 && payload.combo.length <= 64;
+              if (!payload || typeof payload !== 'object' || (!hasId && !hasCombo)) {
+                res.writeHead(400, { 'Content-Type': 'application/json' });
+                res.end('{"error":"Invalid hotkey payload"}');
+                return;
+              }
+              res.writeHead(200, { 'Content-Type': 'application/json' });
+              res.end('{"ok":true}');
               if (window.DowStreamToolkit && window.DowStreamToolkit.onExternalHotkeyFired) {
                 window.DowStreamToolkit.onExternalHotkeyFired(payload);
               }
-            } catch (_) {}
+            } catch (_) {
+              if (!res.headersSent) {
+                res.writeHead(400, { 'Content-Type': 'application/json' });
+                res.end('{"error":"Invalid JSON"}');
+              }
+            }
           });
           return;
         }
@@ -713,16 +759,46 @@
   }
 
   /* Concurrent Multi-Task Queue Rendering & Handling */
+  var MAX_CONCURRENT_JOBS = 2;
+  var MAX_STORED_JOBS = 30;
+  var renderJobsTimer = null;
+
+  function scheduleRenderJobs() {
+    if (renderJobsTimer) return;
+    renderJobsTimer = setTimeout(function () {
+      renderJobsTimer = null;
+      renderJobs();
+    }, 150);
+  }
+
+  function trimFinishedJobs() {
+    while (state.jobs.length > MAX_STORED_JOBS) {
+      var dropIdx = -1;
+      for (var i = state.jobs.length - 1; i >= 0; i--) {
+        if (state.jobs[i].status !== 'running' && state.jobs[i].status !== 'queued') {
+          dropIdx = i;
+          break;
+        }
+      }
+      if (dropIdx < 0) break;
+      state.jobs.splice(dropIdx, 1);
+    }
+  }
+
   function renderJobs() {
+    if (renderJobsTimer) {
+      clearTimeout(renderJobsTimer);
+      renderJobsTimer = null;
+    }
     var box = $('jobsQueueBox');
     var list = $('jobsList');
     if (!state.jobs.length) {
       box.classList.add('hidden');
       return;
     }
-    var runningCount = state.jobs.filter(function (j) { return j.status === 'running'; }).length;
-    $('activeJobsCount').textContent = String(runningCount);
-    if ((state.activeTab === 'toolkit' && runningCount === 0) || (state.jobsQueueDismissed && runningCount === 0)) {
+    var activeCount = state.jobs.filter(function (j) { return j.status === 'running' || j.status === 'queued'; }).length;
+    $('activeJobsCount').textContent = String(activeCount);
+    if ((state.activeTab === 'toolkit' && activeCount === 0) || (state.jobsQueueDismissed && activeCount === 0)) {
       box.classList.add('hidden');
       return;
     }
@@ -758,7 +834,7 @@
       meta.textContent = job.meta || (Math.round(job.percent || 0) + '%');
       bottom.appendChild(meta);
 
-      if (job.status === 'running') {
+      if (job.status === 'running' || job.status === 'queued') {
         var cancelBtn = document.createElement('button');
         cancelBtn.className = 'link-danger';
         cancelBtn.type = 'button';
@@ -781,47 +857,101 @@
   }
 
   function handleJobCompleted(job) {
-    if (!job || state.handledDoneJobIds[job.id] || !job.entry) return;
+    if (!job || job.status !== 'done' || state.handledDoneJobIds[job.id] || !job.entry) return;
+    if (job.cancelToken && job.cancelToken.canceled) return;
     state.handledDoneJobIds[job.id] = true;
     showLastResultCard(job.entry);
     refreshHistory();
     importIntoPremiere(job.entry.filePath, job.insertToTimeline);
   }
 
-  function enqueueLocalJob({ title, format, insertToTimeline, runner }) {
-    var id = 'job_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6);
-    var label = (engine && engine.FORMAT_PRESETS[format] && engine.FORMAT_PRESETS[format].label) || String(format).toUpperCase();
-    var job = {
-      id: id,
-      title: title || 'Media Task',
-      format: label,
-      percent: 5,
-      meta: 'Đang chuẩn bị...',
-      status: 'running',
-      insertToTimeline: Boolean(insertToTimeline),
-      child: null,
-      entry: null
-    };
-    state.jobsQueueDismissed = false;
-    state.jobs.unshift(job);
+  function pumpJobQueue() {
+    var runningCount = state.jobs.filter(function (j) { return j.status === 'running'; }).length;
+    while (runningCount < MAX_CONCURRENT_JOBS) {
+      var nextJob = null;
+      for (var i = state.jobs.length - 1; i >= 0; i--) {
+        if (state.jobs[i].status === 'queued' && typeof state.jobs[i]._runner === 'function') {
+          nextJob = state.jobs[i];
+          break;
+        }
+      }
+      if (!nextJob) break;
+      startLocalJob(nextJob);
+      runningCount++;
+    }
+  }
+
+  function startLocalJob(job) {
+    if (!job || job.status === 'canceled' || (job.cancelToken && job.cancelToken.canceled)) {
+      job.status = 'canceled';
+      job.meta = 'Đã hủy';
+      renderJobs();
+      return;
+    }
+    job.status = 'running';
+    job.percent = Math.max(5, job.percent || 5);
+    job.meta = 'Đang chuẩn bị...';
     renderJobs();
 
-    runner(job)
+    Promise.resolve()
+      .then(function () {
+        if (job.status === 'canceled' || (job.cancelToken && job.cancelToken.canceled)) {
+          throw new (engine && engine.CancelError ? engine.CancelError : Error)('Đã hủy tác vụ.');
+        }
+        return job._runner(job);
+      })
       .then(function (res) {
+        if (job.status === 'canceled' || (job.cancelToken && job.cancelToken.canceled)) {
+          job.status = 'canceled';
+          job.meta = 'Đã hủy';
+          renderJobs();
+          return;
+        }
         job.status = 'done';
         job.percent = 100;
         job.meta = 'Hoàn tất';
-        job.entry = res.entry;
+        job.entry = res && res.entry ? res.entry : null;
         renderJobs();
         handleJobCompleted(job);
       })
       .catch(function (err) {
-        if (job.status !== 'canceled') {
+        if (job.status === 'canceled' || (job.cancelToken && job.cancelToken.canceled) || (engine && engine.isCancelError && engine.isCancelError(err))) {
+          job.status = 'canceled';
+          job.meta = 'Đã hủy';
+        } else {
           job.status = 'error';
           job.meta = (err && err.message) || 'Thất bại';
         }
         renderJobs();
+      })
+      .finally(function () {
+        job._runner = null;
+        pumpJobQueue();
       });
+  }
+
+  function enqueueLocalJob({ title, format, insertToTimeline, runner }) {
+    var id = 'job_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6);
+    var label = (engine && engine.FORMAT_PRESETS[format] && engine.FORMAT_PRESETS[format].label) || String(format).toUpperCase();
+    var token = (engine && typeof engine.createCancelToken === 'function') ? engine.createCancelToken() : null;
+    var job = {
+      id: id,
+      title: title || 'Media Task',
+      format: label,
+      percent: 0,
+      meta: 'Đang chờ...',
+      status: 'queued',
+      insertToTimeline: Boolean(insertToTimeline),
+      child: null,
+      cancelToken: token,
+      _runner: runner,
+      entry: null
+    };
+    state.jobsQueueDismissed = false;
+    state.jobs.unshift(job);
+    trimFinishedJobs();
+    renderJobs();
+    pumpJobQueue();
   }
 
   function startBrowserJobPolling() {
@@ -835,7 +965,7 @@
 
         var hasRunning = false;
         state.jobs.forEach(function (job) {
-          if (job.status === 'running') hasRunning = true;
+          if (job.status === 'running' || job.status === 'queued') hasRunning = true;
           if (job.status === 'done') handleJobCompleted(job);
         });
 
@@ -850,11 +980,17 @@
   async function cancelJob(jobId) {
     var localJob = state.jobs.find(function (j) { return j.id === jobId; });
     if (engine) {
-      if (localJob && localJob.status === 'running') {
+      if (localJob && (localJob.status === 'running' || localJob.status === 'queued')) {
         localJob.status = 'canceled';
         localJob.meta = 'Đã hủy';
-        if (localJob.child) localJob.child.kill('SIGTERM');
+        if (localJob.cancelToken && localJob.cancelToken.cancel) {
+          localJob.cancelToken.cancel();
+        }
+        if (localJob.child) {
+          try { localJob.child.kill('SIGTERM'); } catch (_) {}
+        }
         renderJobs();
+        pumpJobQueue();
       }
       return;
     }
@@ -1229,13 +1365,14 @@
             forceCfr: forceCfr,
             cookiesBrowser: state.settings.cookiesBrowser,
             extensionRoot: getExtensionRoot(),
+            cancelToken: job.cancelToken,
             onSpawn: function (child) { job.child = child; },
             onProgress: function (p) {
               job.percent = p.percent || job.percent;
               job.meta = p.stage === 'converting'
                 ? 'Đang convert...'
                 : ([p.speed, p.eta ? 'ETA ' + p.eta : ''].filter(Boolean).join(' • ') || 'Đang tải...');
-              renderJobs();
+              scheduleRenderJobs();
             }
           });
         }
@@ -1314,11 +1451,12 @@
             startTime: trim.startTime,
             endTime: trim.endTime,
             extensionRoot: getExtensionRoot(),
+            cancelToken: job.cancelToken,
             onSpawn: function (child) { job.child = child; },
             onProgress: function (p) {
               job.percent = p.percent || job.percent;
               job.meta = 'FFmpeg Local Engine';
-              renderJobs();
+              scheduleRenderJobs();
             }
           });
         }
@@ -1358,9 +1496,9 @@
       }
     }
     var row = function (label, val) {
-      return '<div>' + (val ? '✅' : '❌') + ' <strong>' + label + '</strong>: ' + (val || 'Chưa tìm thấy') + '</div>';
+      return '<div>' + (val ? '✅' : '❌') + ' <strong>' + escapeHtml(label) + '</strong>: ' + escapeHtml(val || 'Chưa tìm thấy') + '</div>';
     };
-    var extra = nodeLoadError ? '<div style="color:#fca5a5">⚠️ Node error: ' + nodeLoadError + '</div>' : '';
+    var extra = nodeLoadError ? '<div style="color:#fca5a5">⚠️ Node error: ' + escapeHtml(nodeLoadError) + '</div>' : '';
     box.innerHTML = extra + row('yt-dlp', bins.ytdlp) + row('ffmpeg', bins.ffmpeg) + row('node', bins.node);
   }
 
@@ -1482,17 +1620,17 @@
 
     $('clearDoneJobsBtn').addEventListener('click', async function () {
       if (engine) {
-        state.jobs = state.jobs.filter(function (j) { return j.status === 'running'; });
+        state.jobs = state.jobs.filter(function (j) { return j.status === 'running' || j.status === 'queued'; });
         renderJobs();
       } else {
         await apiCall('/api/jobs/clear-done', {});
-        state.jobs = state.jobs.filter(function (j) { return j.status === 'running'; });
+        state.jobs = state.jobs.filter(function (j) { return j.status === 'running' || j.status === 'queued'; });
         renderJobs();
       }
     });
     if ($('closeJobsQueueBtn')) {
       $('closeJobsQueueBtn').addEventListener('click', function () {
-        state.jobs = state.jobs.filter(function (j) { return j.status === 'running'; });
+        state.jobs = state.jobs.filter(function (j) { return j.status === 'running' || j.status === 'queued'; });
         state.jobsQueueDismissed = true;
         renderJobs();
         if (!state.jobs.length && $('jobsQueueBox')) $('jobsQueueBox').classList.add('hidden');

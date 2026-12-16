@@ -402,6 +402,7 @@ function buildYtdlpDownloadArgs({
   const args = [
     '--no-playlist',
     '--newline',
+    '--progress',
     '--no-mtime',
     '--restrict-filenames',
     '--concurrent-fragments', '8',
@@ -445,6 +446,97 @@ function buildYtdlpDownloadArgs({
 
 function ensureDir(dirPath) {
   fs.mkdirSync(dirPath, { recursive: true });
+}
+
+class CancelError extends Error {
+  constructor(message = 'Đã hủy tác vụ.') {
+    super(message);
+    this.name = 'CancelError';
+    this.code = 'E_CANCELED';
+  }
+}
+
+function isCancelError(err) {
+  return Boolean(err && (err.code === 'E_CANCELED' || err.name === 'CancelError'));
+}
+
+function createCancelToken() {
+  const listeners = new Set();
+  const token = {
+    canceled: false,
+    cancel() {
+      if (token.canceled) return;
+      token.canceled = true;
+      for (const fn of Array.from(listeners)) {
+        try { fn(); } catch (_) {}
+      }
+      listeners.clear();
+    },
+    onCancel(fn) {
+      if (typeof fn !== 'function') return () => {};
+      if (token.canceled) {
+        try { fn(); } catch (_) {}
+        return () => {};
+      }
+      listeners.add(fn);
+      return () => { listeners.delete(fn); };
+    },
+    throwIfCanceled(msg) {
+      if (token.canceled) {
+        throw new CancelError(msg || 'Đã hủy tác vụ.');
+      }
+    }
+  };
+  return token;
+}
+
+function createLineSplitter(onLine) {
+  let carry = '';
+  return {
+    push(chunk) {
+      carry += String(chunk || '');
+      const parts = carry.split(/\r?\n/);
+      carry = parts.pop() || '';
+      for (const part of parts) {
+        if (typeof onLine === 'function') onLine(part);
+      }
+    },
+    flush() {
+      if (carry) {
+        const rem = carry;
+        carry = '';
+        if (typeof onLine === 'function') onLine(rem);
+      }
+    }
+  };
+}
+
+function looksLikeAbsolutePath(s) {
+  const val = String(s || '').trim();
+  if (!val) return false;
+  return path.isAbsolute(val) || /^[A-Za-z]:[\\/]/.test(val) || val.startsWith('\\\\');
+}
+
+function reserveOutputPath(outputDir, baseName, ext) {
+  ensureDir(outputDir);
+  const safeBase = sanitizeFilename(baseName);
+  let counter = 0;
+  while (true) {
+    const candidate = counter === 0
+      ? path.join(outputDir, `${safeBase}.${ext}`)
+      : path.join(outputDir, `${safeBase} (${counter}).${ext}`);
+    try {
+      const fd = fs.openSync(candidate, 'wx');
+      fs.closeSync(fd);
+      return candidate;
+    } catch (err) {
+      if (err && err.code === 'EEXIST') {
+        counter += 1;
+        continue;
+      }
+      throw err;
+    }
+  }
 }
 
 function uniqueOutputPath(outputDir, baseName, ext) {
@@ -621,25 +713,39 @@ async function fastYouTubeInspect(url) {
   };
 }
 
-function getFileDurationSec(ffprobePath, inputPath) {
+function getFileDurationSec(ffprobePath, inputPath, cancelToken) {
   return new Promise((resolve) => {
-    if (!ffprobePath) {
+    if (!ffprobePath || (cancelToken && cancelToken.canceled)) {
       resolve(0);
       return;
     }
-    execFile(
+    let settled = false;
+    let offCancel = () => {};
+    const done = (val) => {
+      if (settled) return;
+      settled = true;
+      offCancel();
+      resolve(val);
+    };
+    const child = execFile(
       ffprobePath,
       ['-v', 'error', '-show_entries', 'format=duration', '-of', 'default=noprint_wrappers=1:nokey=1', inputPath],
       { timeout: 10000 },
       (err, stdout) => {
-        if (err) {
-          resolve(0);
+        if (err || (cancelToken && cancelToken.canceled)) {
+          done(0);
           return;
         }
         const val = parseFloat(String(stdout || '').trim());
-        resolve(Number.isFinite(val) ? val : 0);
+        done(Number.isFinite(val) ? val : 0);
       }
     );
+    if (cancelToken && cancelToken.onCancel) {
+      offCancel = cancelToken.onCancel(() => {
+        try { child.kill('SIGTERM'); } catch (_) {}
+        done(0);
+      });
+    }
   });
 }
 
@@ -873,39 +979,162 @@ async function inspectMedia(queryOrUrl, { extensionRoot, cookiesBrowser = 'none'
   };
 }
 
-function downloadDirectFile(url, destPath, onProgress, customHeaders = {}, redirectsLeft = 5) {
+function downloadDirectFile(url, destPath, onProgress, customHeaders = {}, redirectsLeft = 5, options = {}) {
+  const opts = options || {};
+  const cancelToken = opts.cancelToken || null;
+  const idleTimeoutMs = Number(opts.idleTimeoutMs) > 0 ? Number(opts.idleTimeoutMs) : 30000;
+
+  if (cancelToken && cancelToken.canceled) {
+    return Promise.reject(new CancelError('Đã hủy tác vụ tải xuống.'));
+  }
+
   return new Promise((resolve, reject) => {
-    const parsed = new URL(url);
+    let parsed;
+    try {
+      parsed = new URL(url);
+    } catch (err) {
+      reject(err);
+      return;
+    }
+
     const client = parsed.protocol === 'https:' ? https : http;
     const autoHeaders = parsed.hostname.toLowerCase().includes('artlist.io')
       ? { Referer: 'https://artlist.io/', Origin: 'https://artlist.io' }
       : {};
     const headers = Object.assign({ 'User-Agent': BROWSER_UA }, autoHeaders, customHeaders || {});
-    const req = client.get(url, { headers }, (res) => {
-      if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location && redirectsLeft > 0) {
-        const nextUrl = new URL(res.headers.location, url).toString();
+    const partPath = destPath + '.part';
+    let settled = false;
+    let outStream = null;
+    let req = null;
+    let activeRes = null;
+    let offCancel = () => {};
+
+    const cleanupPart = () => {
+      if (outStream) {
+        try { outStream.destroy(); } catch (_) {}
+        outStream = null;
+      }
+      if (fs.existsSync(partPath)) {
+        try { fs.unlinkSync(partPath); } catch (_) {}
+      }
+    };
+
+    const fail = (err) => {
+      if (settled) return;
+      settled = true;
+      offCancel();
+      if (req && !req.destroyed) {
+        try { req.destroy(); } catch (_) {}
+      }
+      if (activeRes && !activeRes.destroyed) {
+        try { activeRes.destroy(); } catch (_) {}
+      }
+      cleanupPart();
+      reject(err);
+    };
+
+    const succeed = (finalFile) => {
+      if (settled) return;
+      settled = true;
+      offCancel();
+      resolve(finalFile);
+    };
+
+    if (cancelToken && cancelToken.onCancel) {
+      offCancel = cancelToken.onCancel(() => {
+        fail(new CancelError('Đã hủy tác vụ tải xuống.'));
+      });
+    }
+
+    req = client.get(url, { headers }, (res) => {
+      activeRes = res;
+      if (settled) {
         res.resume();
-        downloadDirectFile(nextUrl, destPath, onProgress, customHeaders, redirectsLeft - 1).then(resolve, reject);
         return;
       }
-      if (res.statusCode >= 400) {
-        reject(new Error(`Tải file trực tiếp thất bại (HTTP ${res.statusCode})`));
+
+      if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
+        res.resume();
+        if (redirectsLeft <= 0) {
+          fail(new Error('Quá nhiều chuyển hướng khi tải file.'));
+          return;
+        }
+        let nextUrl;
+        try {
+          nextUrl = new URL(res.headers.location, url).toString();
+        } catch (uErr) {
+          fail(uErr);
+          return;
+        }
+        settled = true;
+        offCancel();
+        downloadDirectFile(nextUrl, destPath, onProgress, customHeaders, redirectsLeft - 1, opts).then(resolve, reject);
         return;
       }
+
+      if (res.statusCode !== 200 && res.statusCode !== 206) {
+        res.resume();
+        fail(new Error(`Tải file trực tiếp thất bại (HTTP ${res.statusCode})`));
+        return;
+      }
+
       const total = Number(res.headers['content-length'] || 0);
       let downloaded = 0;
-      const out = fs.createWriteStream(destPath);
+      ensureDir(path.dirname(destPath));
+      outStream = fs.createWriteStream(partPath);
+
+      res.on('error', (err) => fail(err));
+      res.on('aborted', () => fail(new Error('Kết nối tải file bị ngắt giữa chừng.')));
+      outStream.on('error', (err) => fail(err));
+
       res.on('data', (chunk) => {
+        if (settled) return;
         downloaded += chunk.length;
         if (total > 0 && typeof onProgress === 'function') {
           onProgress({ stage: 'downloading', percent: Math.round((downloaded / total) * 85), speed: '', eta: '' });
         }
       });
-      res.pipe(out);
-      out.on('finish', () => out.close(() => resolve(destPath)));
-      out.on('error', reject);
+
+      res.pipe(outStream);
+      outStream.on('finish', () => {
+        if (settled) return;
+        outStream.close((closeErr) => {
+          outStream = null;
+          if (settled) {
+            cleanupPart();
+            return;
+          }
+          if (closeErr) {
+            fail(closeErr);
+            return;
+          }
+          if (cancelToken && cancelToken.canceled) {
+            fail(new CancelError('Đã hủy tác vụ tải xuống.'));
+            return;
+          }
+          if (total > 0 && downloaded !== total) {
+            fail(new Error(`Tải bị ngắt giữa chừng (${downloaded}/${total} bytes)`));
+            return;
+          }
+          try {
+            fs.renameSync(partPath, destPath);
+            succeed(destPath);
+          } catch (renErr) {
+            fail(renErr);
+          }
+        });
+      });
     });
-    req.on('error', reject);
+
+    req.setTimeout(idleTimeoutMs, () => {
+      const timeoutErr = new Error('Hết thời gian chờ mạng khi tải file.');
+      if (req && !req.destroyed) {
+        try { req.destroy(timeoutErr); } catch (_) {}
+      }
+      fail(timeoutErr);
+    });
+
+    req.on('error', (err) => fail(err));
   });
 }
 
@@ -922,9 +1151,13 @@ async function downloadMedia({
   cookiesBrowser = 'none',
   extensionRoot,
   historyFile = DEFAULT_HISTORY_FILE,
+  cancelToken,
   onProgress,
   onSpawn
 }) {
+  if (cancelToken && cancelToken.throwIfCanceled) {
+    cancelToken.throwIfCanceled('Đã hủy tác vụ tải xuống.');
+  }
   const bins = resolveBinaries(extensionRoot);
   if (!bins.ffmpeg) {
     throw new Error('Không tìm thấy ffmpeg để convert định dạng.');
@@ -937,9 +1170,13 @@ async function downloadMedia({
   const cached = getCachedStreams(url);
   if (preset.type === 'audio' && cached && cached.bestAudio && cached.bestAudio.url) {
     const tempExt = `.${cached.bestAudio.ext || 'm4a'}`;
-    const tempFile = path.join(os.tmpdir(), `dowstream_cached_${Date.now()}${tempExt}`);
+    const rand6 = Math.random().toString(36).slice(2, 8);
+    const tempFile = path.join(os.tmpdir(), `dowstream_cached_${Date.now()}_${rand6}${tempExt}`);
+    let stage = 'download';
     try {
-      await downloadDirectFile(cached.bestAudio.url, tempFile, onProgress, cached.bestAudio.headers);
+      await downloadDirectFile(cached.bestAudio.url, tempFile, onProgress, cached.bestAudio.headers, 5, { cancelToken });
+      if (cancelToken && cancelToken.throwIfCanceled) cancelToken.throwIfCanceled('Đã hủy tác vụ tải xuống.');
+      stage = 'convert';
       const result = await convertLocalFile({
         inputPath: tempFile,
         format,
@@ -950,16 +1187,21 @@ async function downloadMedia({
         outputBaseName: titleHint ? sanitizeFilename(titleHint) : undefined,
         extensionRoot,
         historyFile,
+        cancelToken,
         onProgress,
         onSpawn
       });
+      if (cancelToken && cancelToken.throwIfCanceled) cancelToken.throwIfCanceled('Đã hủy tác vụ tải xuống.');
       result.entry.sourceUrl = url;
       result.entry.sourceType = 'download';
       result.entry.thumbnail = thumbnail || '';
       addHistoryEntry(result.entry, historyFile);
       return result;
-    } catch (_) {
-      // Fallback transparently to yt-dlp if cached CDN URL expired
+    } catch (err) {
+      if (isCancelError(err) || (cancelToken && cancelToken.canceled) || stage === 'convert') {
+        throw err;
+      }
+      // Fallback transparently to yt-dlp only if cached CDN URL download failed/expired
     } finally {
       if (fs.existsSync(tempFile)) {
         try { fs.unlinkSync(tempFile); } catch (_) {}
@@ -968,11 +1210,17 @@ async function downloadMedia({
   }
 
   if (isDirectMediaUrl(url)) {
-    const ext = path.extname(new URL(url).pathname) || '.mp3';
-    const baseLabel = titleHint ? sanitizeFilename(titleHint) : `dowstream_${Date.now()}`;
-    const tempFile = path.join(os.tmpdir(), `${baseLabel}${ext}`);
+    const parsedDirect = new URL(url);
+    const ext = path.extname(parsedDirect.pathname) || '.mp3';
+    const rawDirectName = path.basename(parsedDirect.pathname, ext);
+    const baseLabel = titleHint
+      ? sanitizeFilename(titleHint)
+      : sanitizeFilename(rawDirectName || 'dowstream_media');
+    const rand6 = Math.random().toString(36).slice(2, 8);
+    const tempFile = path.join(os.tmpdir(), `${baseLabel}_${Date.now()}_${rand6}${ext}`);
     try {
-      await downloadDirectFile(url, tempFile, onProgress);
+      await downloadDirectFile(url, tempFile, onProgress, {}, 5, { cancelToken });
+      if (cancelToken && cancelToken.throwIfCanceled) cancelToken.throwIfCanceled('Đã hủy tác vụ tải xuống.');
       const result = await convertLocalFile({
         inputPath: tempFile,
         format,
@@ -980,17 +1228,18 @@ async function downloadMedia({
         outputDir,
         startTime,
         endTime,
+        outputBaseName: baseLabel,
         extensionRoot,
         historyFile,
+        cancelToken,
         onProgress,
         onSpawn
       });
-      if (titleHint) {
-        result.entry.title = titleHint;
-        result.entry.sourceUrl = url;
-        result.entry.sourceType = 'download';
-        addHistoryEntry(result.entry, historyFile);
-      }
+      if (cancelToken && cancelToken.throwIfCanceled) cancelToken.throwIfCanceled('Đã hủy tác vụ tải xuống.');
+      result.entry.title = titleHint || baseLabel;
+      result.entry.sourceUrl = url;
+      result.entry.sourceType = 'download';
+      addHistoryEntry(result.entry, historyFile);
       return result;
     } finally {
       if (fs.existsSync(tempFile)) {
@@ -1001,6 +1250,9 @@ async function downloadMedia({
 
   if (!bins.ytdlp) {
     throw new Error('Không tìm thấy yt-dlp. Hãy kiểm tra phần Cài đặt / Binaries.');
+  }
+  if (cancelToken && cancelToken.throwIfCanceled) {
+    cancelToken.throwIfCanceled('Đã hủy tác vụ tải xuống.');
   }
 
   const basePattern = titleHint ? sanitizeFilename(titleHint) : '%(title).100s';
@@ -1018,39 +1270,62 @@ async function downloadMedia({
     cookiesBrowser
   });
 
+  const startedAt = Date.now();
+  const ytId = extractYouTubeId(url);
+  const titlePrefix = titleHint ? sanitizeFilename(titleHint) : '';
+
   return new Promise((resolve, reject) => {
-    const child = spawn(bins.ytdlp, args, { env: getChildEnv() });
+    const env = Object.assign({}, getChildEnv(), { PYTHONIOENCODING: 'utf-8' });
+    const child = spawn(bins.ytdlp, args, { env });
     if (typeof onSpawn === 'function') {
       onSpawn(child);
     }
 
+    const offCancel = (cancelToken && cancelToken.onCancel)
+      ? cancelToken.onCancel(() => { try { child.kill('SIGTERM'); } catch (_) {} })
+      : () => {};
+
     let finalPath = '';
     let stderrText = '';
 
-    const handleLines = (chunk, isStderr) => {
-      const lines = chunk.toString('utf8').split(/\r?\n/);
-      for (const rawLine of lines) {
-        const line = rawLine.trim();
-        if (!line) continue;
-        if (isStderr) stderrText += `${line}\n`;
-        const prog = parseYtdlpProgress(line);
-        if (prog && typeof onProgress === 'function') {
-          onProgress(prog);
-          continue;
-        }
-        if (!isStderr && line.startsWith('/') && fs.existsSync(line)) {
-          finalPath = line;
-        }
+    const stdoutSplitter = createLineSplitter((rawLine) => {
+      const line = rawLine.trim();
+      if (!line) return;
+      const prog = parseYtdlpProgress(line);
+      if (prog && typeof onProgress === 'function') {
+        onProgress(prog);
+        return;
       }
-    };
+      if (looksLikeAbsolutePath(line) && fs.existsSync(line)) {
+        finalPath = line;
+      }
+    });
 
-    child.stdout.on('data', (chunk) => handleLines(chunk, false));
-    child.stderr.on('data', (chunk) => handleLines(chunk, true));
+    const stderrSplitter = createLineSplitter((rawLine) => {
+      const line = rawLine.trim();
+      if (!line) return;
+      stderrText += `${line}\n`;
+      const prog = parseYtdlpProgress(line);
+      if (prog && typeof onProgress === 'function') {
+        onProgress(prog);
+      }
+    });
 
-    child.on('error', (err) => reject(err));
+    child.stdout.on('data', (chunk) => stdoutSplitter.push(chunk));
+    child.stderr.on('data', (chunk) => stderrSplitter.push(chunk));
+
+    child.on('error', (err) => {
+      offCancel();
+      reject(err);
+    });
+
     child.on('close', (code, signal) => {
-      if (signal === 'SIGTERM' || signal === 'SIGKILL') {
-        reject(new Error('Đã hủy tác vụ tải xuống.'));
+      offCancel();
+      stdoutSplitter.flush();
+      stderrSplitter.flush();
+
+      if ((cancelToken && cancelToken.canceled) || signal === 'SIGTERM' || signal === 'SIGKILL') {
+        reject(new CancelError('Đã hủy tác vụ tải xuống.'));
         return;
       }
       if (code !== 0) {
@@ -1058,14 +1333,30 @@ async function downloadMedia({
         return;
       }
       if (!finalPath || !fs.existsSync(finalPath)) {
-        const files = fs.readdirSync(outputDir)
+        const candidates = fs.readdirSync(outputDir)
           .map((name) => path.join(outputDir, name))
-          .filter((p) => p.toLowerCase().endsWith(`.${preset.ext}`) && fs.statSync(p).isFile())
-          .sort((a, b) => fs.statSync(b).mtimeMs - fs.statSync(a).mtimeMs);
-        finalPath = files[0] || '';
+          .filter((p) => {
+            if (!p.toLowerCase().endsWith(`.${preset.ext}`)) return false;
+            let st;
+            try { st = fs.statSync(p); } catch (_) { return false; }
+            if (!st.isFile() || st.mtimeMs < startedAt - 2000) return false;
+            const bName = path.basename(p, path.extname(p));
+            if (ytId) return bName.includes(`[${ytId}]`);
+            if (titlePrefix) return bName.startsWith(titlePrefix);
+            return false;
+          });
+        if (candidates.length === 1) {
+          finalPath = candidates[0];
+        } else {
+          finalPath = '';
+        }
       }
       if (!finalPath || !fs.existsSync(finalPath)) {
         reject(new Error('Tải xong nhưng không xác định được file đầu ra.'));
+        return;
+      }
+      if (cancelToken && cancelToken.canceled) {
+        reject(new CancelError('Đã hủy tác vụ tải xuống.'));
         return;
       }
 
@@ -1102,9 +1393,13 @@ async function convertLocalFile({
   outputBaseName,
   extensionRoot,
   historyFile = DEFAULT_HISTORY_FILE,
+  cancelToken,
   onProgress,
   onSpawn
 }) {
+  if (cancelToken && cancelToken.throwIfCanceled) {
+    cancelToken.throwIfCanceled('Đã hủy tác vụ convert.');
+  }
   if (!inputPath || !fs.existsSync(inputPath)) {
     throw new Error('Không tìm thấy file nguồn để chuyển đổi.');
   }
@@ -1116,12 +1411,44 @@ async function convertLocalFile({
   ensureDir(outputDir);
   const preset = FORMAT_PRESETS[format] || FORMAT_PRESETS.wav;
   const baseName = outputBaseName || path.basename(inputPath, path.extname(inputPath));
-  const outputPath = uniqueOutputPath(outputDir, baseName, preset.ext);
-  const totalDurationSec = await getFileDurationSec(bins.ffprobe, inputPath);
+  const safeBase = sanitizeFilename(baseName);
+  const outputPath = reserveOutputPath(outputDir, baseName, preset.ext);
+  const rand6 = Math.random().toString(36).slice(2, 8);
+  const tempOutputPath = path.join(outputDir, `.${safeBase}.${rand6}.part.${preset.ext}`);
+
+  const cleanupFiles = (removeReserved) => {
+    if (fs.existsSync(tempOutputPath)) {
+      try { fs.unlinkSync(tempOutputPath); } catch (_) {}
+    }
+    if (removeReserved && fs.existsSync(outputPath)) {
+      try { fs.unlinkSync(outputPath); } catch (_) {}
+    }
+  };
+
+  let totalDurationSec = 0;
+  try {
+    totalDurationSec = await getFileDurationSec(bins.ffprobe, inputPath, cancelToken);
+    if (cancelToken && cancelToken.throwIfCanceled) {
+      cancelToken.throwIfCanceled('Đã hủy tác vụ convert.');
+    }
+  } catch (err) {
+    cleanupFiles(true);
+    throw err;
+  }
+
+  let effDurationSec = totalDurationSec;
+  const range = normalizeTimeRange(startTime, endTime);
+  if (range && (range.start || range.end)) {
+    const startS = range.start ? parseDurationTextToSec(range.start) : 0;
+    const endS = range.end ? parseDurationTextToSec(range.end) : totalDurationSec;
+    if (endS > startS) {
+      effDurationSec = endS - startS;
+    }
+  }
 
   const args = buildFfmpegConvertArgs({
     inputPath,
-    outputPath,
+    outputPath: tempOutputPath,
     format,
     sampleRate,
     startTime,
@@ -1134,33 +1461,60 @@ async function convertLocalFile({
       onSpawn(child);
     }
 
-    let stderrText = '';
+    const offCancel = (cancelToken && cancelToken.onCancel)
+      ? cancelToken.onCancel(() => { try { child.kill('SIGTERM'); } catch (_) {} })
+      : () => {};
 
-    child.stdout.on('data', (chunk) => {
-      const lines = chunk.toString('utf8').split(/\r?\n/);
-      for (const line of lines) {
-        const prog = parseFfmpegTimeProgress(line, totalDurationSec);
-        if (prog && typeof onProgress === 'function') {
-          onProgress(prog);
-        }
+    let stderrText = '';
+    const stdoutSplitter = createLineSplitter((line) => {
+      const prog = parseFfmpegTimeProgress(line, effDurationSec);
+      if (prog && typeof onProgress === 'function') {
+        onProgress(prog);
       }
     });
 
+    child.stdout.on('data', (chunk) => stdoutSplitter.push(chunk));
     child.stderr.on('data', (chunk) => {
       stderrText += chunk.toString('utf8');
     });
 
-    child.on('error', (err) => reject(err));
+    child.on('error', (err) => {
+      offCancel();
+      cleanupFiles(true);
+      reject(err);
+    });
+
     child.on('close', (code, signal) => {
-      if (signal === 'SIGTERM' || signal === 'SIGKILL') {
-        if (fs.existsSync(outputPath)) {
-          try { fs.unlinkSync(outputPath); } catch (_) {}
-        }
-        reject(new Error('Đã hủy tác vụ convert.'));
+      offCancel();
+      stdoutSplitter.flush();
+
+      if ((cancelToken && cancelToken.canceled) || signal === 'SIGTERM' || signal === 'SIGKILL') {
+        cleanupFiles(true);
+        reject(new CancelError('Đã hủy tác vụ convert.'));
         return;
       }
-      if (code !== 0 || !fs.existsSync(outputPath)) {
+      if (code !== 0 || !fs.existsSync(tempOutputPath)) {
+        cleanupFiles(true);
         reject(new Error(stderrText.trim().split('\n').slice(-4).join(' ') || `ffmpeg thoát với mã ${code}`));
+        return;
+      }
+      if (cancelToken && cancelToken.canceled) {
+        cleanupFiles(true);
+        reject(new CancelError('Đã hủy tác vụ convert.'));
+        return;
+      }
+
+      try {
+        fs.renameSync(tempOutputPath, outputPath);
+      } catch (renErr) {
+        cleanupFiles(true);
+        reject(renErr);
+        return;
+      }
+
+      if (cancelToken && cancelToken.canceled) {
+        cleanupFiles(true);
+        reject(new CancelError('Đã hủy tác vụ convert.'));
         return;
       }
 
@@ -1191,6 +1545,12 @@ module.exports = {
   DEFAULT_OUTPUT_DIR,
   DEFAULT_HISTORY_FILE,
   FORMAT_PRESETS,
+  CancelError,
+  isCancelError,
+  createCancelToken,
+  createLineSplitter,
+  looksLikeAbsolutePath,
+  reserveOutputPath,
   resolveBinaries,
   sanitizeFilename,
   isUrl,
@@ -1212,6 +1572,7 @@ module.exports = {
   removeHistoryEntry,
   clearHistory,
   inspectMedia,
+  downloadDirectFile,
   downloadMedia,
   convertLocalFile
 };
