@@ -1288,7 +1288,7 @@ function _etDetectTimeRemapViaXml(seq, clip) {
 function _etHasTimeRemapping(clip, seq) {
   try {
     if (!clip) return false;
-    // 1. Timeline duration vs media In/Out duration mismatch
+    // 1. Timeline duration vs media In/Out duration mismatch (ignore <=0.12s / <=2% frame-rate rounding)
     var tlDur = (Number(clip.end && clip.end.seconds) || 0) - (Number(clip.start && clip.start.seconds) || 0);
     var inSec = Number(clip.inPoint && clip.inPoint.seconds);
     var outSec = Number(clip.outPoint && clip.outPoint.seconds);
@@ -1296,36 +1296,39 @@ function _etHasTimeRemapping(clip, seq) {
       var mediaDur = outSec - inSec;
       var sp = clip.getSpeed ? Number(clip.getSpeed()) : 1;
       var expectedTlDur = (sp > 0 && !isNaN(sp)) ? (mediaDur / sp) : mediaDur;
-      if (Math.abs(tlDur - expectedTlDur) > 0.04) return true;
+      var diff = Math.abs(tlDur - expectedTlDur);
+      if (diff > 0.12 && (diff / Math.max(1, expectedTlDur)) > 0.02) return true;
     }
 
-    // 2. Inspect Time Remapping component properties if exposed
+    // 2. Inspect Time Remapping component properties (strictly avoid false positives on normal 100% clips:
+    //    Premiere enables isTimeVarying() by default on Time Remapping -> Speed and getValue() may return 0/false/null)
     var trComp = _etFindComponent(clip, ['AE.ADBE TimeRemapping', 'AE.ADBE Time Remapping', 'ADBE TimeRemapping', 'ADBE Time Remapping', 'Time Remapping']);
     if (trComp && trComp.properties) {
       for (var p = 0; p < trComp.properties.numItems; p++) {
         var prop = trComp.properties[p];
         if (!prop) continue;
-        if (prop.isTimeVarying && prop.isTimeVarying()) return true;
         if (prop.getKeys) {
           var keys = prop.getKeys();
-          if (keys && keys.length > 0) return true;
+          if (keys && keys.length >= 2) return true;
         }
         var dn = String(prop.displayName || '');
         if (/speed/i.test(dn)) {
           try {
-            var v0 = Number(prop.getValue());
-            if (isFinite(v0) && Math.abs(v0 - 100) > 0.5 && Math.abs(v0 - 1) > 0.01) return true;
+            var raw0 = prop.getValue();
+            if (typeof raw0 === 'number' && isFinite(raw0) && raw0 > 0.01) {
+              if (Math.abs(raw0 - 100) > 0.5 && Math.abs(raw0 - 1) > 0.01) return true;
+            }
           } catch (_) {}
           if (prop.getValueAtTime && !isNaN(inSec) && !isNaN(outSec) && outSec > inSec) {
             var firstVal = null;
             for (var s = 0; s <= 4; s++) {
               var sampleT = _etMakeTime(inSec + (outSec - inSec) * (s / 4));
               try {
-                var sv = Number(prop.getValueAtTime(sampleT));
-                if (isFinite(sv)) {
-                  if (firstVal === null) firstVal = sv;
-                  if (Math.abs(sv - firstVal) > 0.5) return true;
-                  if (Math.abs(sv - 100) > 0.5 && Math.abs(sv - 1) > 0.01) return true;
+                var rawS = prop.getValueAtTime(sampleT);
+                if (typeof rawS === 'number' && isFinite(rawS) && rawS > 0.01) {
+                  if (firstVal === null) firstVal = rawS;
+                  if (Math.abs(rawS - firstVal) > 0.5) return true;
+                  if (Math.abs(rawS - 100) > 0.5 && Math.abs(rawS - 1) > 0.01) return true;
                 }
               } catch (_) {}
             }
@@ -1335,7 +1338,6 @@ function _etHasTimeRemapping(clip, seq) {
     }
 
     // Note: Do NOT run seq.exportAsFinalCutProXML() here - on large timelines it freezes Premiere for 5-15s per click!
-    // Fast checks above handle speed!=1, reverse, duration mismatch, and Time Remapping component in <1ms.
   } catch (_trErr) {}
   return false;
 }
@@ -5456,6 +5458,714 @@ function dowstreamExportCurrentFramePNG(optionsJson) {
       } catch (_) {}
     }
     return _etStringify({ ok: true, outputPath: outPath, timecode: tc });
+  } catch (e) {
+    return _etStringify({ ok: false, error: String(e) });
+  }
+}
+
+/* =========================================================================
+ * 12. SOURCE ADJUSTMENT LAYER LOOK GALLERY (100% CURVES / LIVE SYNC) & LUT
+ * ========================================================================= */
+function _etFindProjectItemByNodeId(parentItem, nodeId, depth) {
+  if (!parentItem || !parentItem.children || !nodeId || depth > 8) return null;
+  var target = String(nodeId);
+  for (var i = 0; i < parentItem.children.numItems; i++) {
+    var ch = parentItem.children[i];
+    if (!ch) continue;
+    if (ch.nodeId && String(ch.nodeId) === target) return ch;
+    if (ch.type === ProjectItemType.BIN && ch.children) {
+      var sub = _etFindProjectItemByNodeId(ch, target, depth + 1);
+      if (sub) return sub;
+    }
+  }
+  return null;
+}
+
+function _etCollectBinClipItems(binItem, outList, depth) {
+  if (!binItem || !binItem.children || depth > 4) return;
+  for (var i = 0; i < binItem.children.numItems; i++) {
+    var ch = binItem.children[i];
+    if (!ch) continue;
+    if (ch.type === ProjectItemType.BIN && ch.children) {
+      _etCollectBinClipItems(ch, outList, depth + 1);
+    } else if (ch.type !== ProjectItemType.BIN) {
+      var isSeq = false;
+      try { isSeq = Boolean(ch.isSequence && ch.isSequence()); } catch (_) {}
+      if (!isSeq) outList.push(ch);
+    }
+  }
+}
+
+function _etBuildNodeIdSet(arr) {
+  var map = {};
+  if (arr && arr.length) {
+    for (var i = 0; i < arr.length; i++) {
+      if (arr[i]) map[String(arr[i])] = true;
+    }
+  }
+  return map;
+}
+
+function _etVideoTrackIsFree(track, sSec, eSec) {
+  if (!track || !track.clips) return false;
+  for (var c = 0; c < track.clips.numItems; c++) {
+    var cl = track.clips[c];
+    if (!cl) continue;
+    var cs = cl.start ? Number(cl.start.seconds) : 0;
+    var ce = cl.end ? Number(cl.end.seconds) : cs;
+    if (ce > sSec + 0.02 && cs < eSec - 0.02) return false;
+  }
+  return true;
+}
+
+function _etIsKnownLookClip(clip, lookNodeMap) {
+  if (!clip || !clip.projectItem) return false;
+  var nid = clip.projectItem.nodeId ? String(clip.projectItem.nodeId) : '';
+  if (nid && lookNodeMap[nid]) return true;
+  var nm = String(clip.projectItem.name || clip.name || '');
+  return nm.indexOf('Look_') === 0;
+}
+
+function _etRemoveOverlappingLookClip(seq, minTrackIdx, sSec, eSec, lookNodeMap) {
+  var freedTrack = -1;
+  for (var t = minTrackIdx; t < seq.videoTracks.numTracks; t++) {
+    var tr = seq.videoTracks[t];
+    if (!tr || !tr.clips) continue;
+    if (tr.isLocked && tr.isLocked()) continue;
+    for (var c = tr.clips.numItems - 1; c >= 0; c--) {
+      var cl = tr.clips[c];
+      if (!cl || !_etIsKnownLookClip(cl, lookNodeMap)) continue;
+      var cs = Number(cl.start.seconds);
+      var ce = Number(cl.end.seconds);
+      if (ce > sSec + 0.02 && cs < eSec - 0.02) {
+        // Only remove if this Look AL clip sits essentially on this range
+        if (cs >= sSec - 0.08 && ce <= eSec + 0.08) {
+          try {
+            cl.remove(false, false);
+            if (freedTrack < 0) freedTrack = t;
+          } catch (_) {}
+        }
+      }
+    }
+  }
+  return freedTrack;
+}
+
+function _etFindTrackAboveForLook(seq, minTrackIdx, sSec, eSec, preferredTrack) {
+  if (preferredTrack >= minTrackIdx && preferredTrack < seq.videoTracks.numTracks) {
+    var pTr = seq.videoTracks[preferredTrack];
+    if (pTr && pTr.overwriteClip && !(pTr.isLocked && pTr.isLocked()) && _etVideoTrackIsFree(pTr, sSec, eSec)) {
+      return preferredTrack;
+    }
+  }
+  for (var t = minTrackIdx; t < seq.videoTracks.numTracks; t++) {
+    var tr = seq.videoTracks[t];
+    if (!tr || !tr.overwriteClip) continue;
+    if (tr.isLocked && tr.isLocked()) continue;
+    if (_etVideoTrackIsFree(tr, sSec, eSec)) return t;
+  }
+  // If clip is on the topmost video track (no track above at all), safely add 1 video track
+  if (minTrackIdx >= seq.videoTracks.numTracks) {
+    try {
+      var q = _etEnsureQE();
+      if (q && q.addTracks) {
+        q.addTracks(1, seq.videoTracks.numTracks, 0, 1, seq.audioTracks.numTracks, 0, 0, 0);
+        if (minTrackIdx < seq.videoTracks.numTracks) {
+          var newTr = seq.videoTracks[minTrackIdx];
+          if (newTr && newTr.overwriteClip && _etVideoTrackIsFree(newTr, sSec, eSec)) {
+            return minTrackIdx;
+          }
+        }
+      }
+    } catch (_) {}
+  }
+  return -1;
+}
+
+function _etPlaceSingleLookRange(seq, alItem, range, lookNodeMap) {
+  var sSec = range.startSec;
+  var eSec = range.endSec;
+  var minTrackIdx = range.baseTrackIdx + 1;
+  var freedTr = _etRemoveOverlappingLookClip(seq, minTrackIdx, sSec, eSec, lookNodeMap);
+  var targetIdx = _etFindTrackAboveForLook(seq, minTrackIdx, sSec, eSec, freedTr);
+  if (targetIdx < 0) return { ok: false, trackIndex: -1, clip: null };
+
+  var vTr = seq.videoTracks[targetIdx];
+  var startTime = _etMakeTime(sSec);
+  vTr.overwriteClip(alItem, String(startTime.ticks));
+
+  var placed = null;
+  for (var c = vTr.clips.numItems - 1; c >= 0; c--) {
+    var cl = vTr.clips[c];
+    if (!cl || !cl.start) continue;
+    if (Math.abs(Number(cl.start.seconds) - sSec) < 0.05) {
+      placed = cl;
+      break;
+    }
+  }
+  if (placed) {
+    try {
+      var dur = Math.max(0.04, eSec - sSec);
+      if (placed.inPoint && placed.outPoint) {
+        var curOut = Number(placed.outPoint.seconds);
+        var curIn = Number(placed.inPoint.seconds);
+        if (curOut - curIn < dur - 0.02) {
+          placed.outPoint = _etMakeTime(curIn + dur);
+        }
+      }
+      placed.end = _etMakeTime(eSec);
+    } catch (_trimErr) {}
+  }
+  return { ok: Boolean(placed), trackIndex: targetIdx, clip: placed };
+}
+
+function _etGatherLookTargetRanges(seq, includeSameSource, mergeAdjacent) {
+  var normalBlendVal = _etGetSequenceNormalBlendValue(seq);
+  var selV = _etGetSelectedClips(seq, 'video');
+  var baseClips = [];
+  var sourceKeys = {};
+
+  for (var i = 0; i < selV.length; i++) {
+    var e = selV[i];
+    if (!e || !e.clip) continue;
+    if (_etIsAdjustmentLayerClip(e.clip)) {
+      // If user selected an existing AL clip on timeline, target its span directly (for swapping Look)
+      var alStart = Number(e.clip.start.seconds);
+      var alEnd = Number(e.clip.end.seconds);
+      var baseIdx = Math.max(0, e.trackIndex - 1);
+      baseClips.push({ startSec: alStart, endSec: alEnd, baseTrackIdx: baseIdx });
+      continue;
+    }
+    baseClips.push({
+      startSec: Number(e.clip.start.seconds),
+      endSec: Number(e.clip.end.seconds),
+      baseTrackIdx: e.trackIndex
+    });
+    if (includeSameSource) {
+      var keys = _etGetClipSourceKeys(e.clip);
+      for (var k = 0; k < keys.length; k++) sourceKeys[keys[k]] = true;
+    }
+  }
+
+  if (includeSameSource) {
+    var hasAnyKey = false;
+    for (var sk in sourceKeys) {
+      if (sourceKeys.hasOwnProperty(sk)) { hasAnyKey = true; break; }
+    }
+    if (hasAnyKey) {
+      for (var vt = 0; vt < seq.videoTracks.numTracks; vt++) {
+        var tr = seq.videoTracks[vt];
+        for (var c = 0; c < tr.clips.numItems; c++) {
+          var cl = tr.clips[c];
+          if (!cl || !cl.projectItem) continue;
+          if (_etIsAdjustmentLayerClip(cl) || _etIsOverlayClip(cl, normalBlendVal)) continue;
+          var cKeys = _etGetClipSourceKeys(cl);
+          var matched = false;
+          for (var ck = 0; ck < cKeys.length; ck++) {
+            if (sourceKeys[cKeys[ck]]) { matched = true; break; }
+          }
+          if (!matched) continue;
+          var cs = Number(cl.start.seconds);
+          var ce = Number(cl.end.seconds);
+          var dup = false;
+          for (var b = 0; b < baseClips.length; b++) {
+            if (Math.abs(baseClips[b].startSec - cs) < 0.03 && Math.abs(baseClips[b].endSec - ce) < 0.03) {
+              dup = true;
+              break;
+            }
+          }
+          if (!dup) {
+            baseClips.push({ startSec: cs, endSec: ce, baseTrackIdx: vt });
+          }
+        }
+      }
+    }
+  }
+
+  baseClips.sort(function (a, b) { return a.startSec - b.startSec; });
+  if (!mergeAdjacent || baseClips.length <= 1) return baseClips;
+
+  var merged = [baseClips[0]];
+  for (var m = 1; m < baseClips.length; m++) {
+    var prev = merged[merged.length - 1];
+    var cur = baseClips[m];
+    if (cur.startSec - prev.endSec <= 0.05) {
+      prev.endSec = Math.max(prev.endSec, cur.endSec);
+      prev.baseTrackIdx = Math.max(prev.baseTrackIdx, cur.baseTrackIdx);
+    } else {
+      merged.push(cur);
+    }
+  }
+  return merged;
+}
+
+function dowstreamCreateLookFromSelection(optionsJson) {
+  try {
+    var seq = app.project && app.project.activeSequence;
+    if (!seq) return _etStringify({ ok: false, error: 'Ch\u01b0a m\u1edf Sequence.' });
+
+    var opts = _etParseJson(optionsJson);
+    var rawName = String(opts.name || '').replace(/^\s+|\s+$/g, '');
+    var labelColorIndex = (typeof opts.labelColorIndex === 'number' && isFinite(opts.labelColorIndex)) ? opts.labelColorIndex : 4;
+    var templatePath = String(opts.templatePrprojPath || '');
+    var usedMap = _etBuildNodeIdSet(opts.usedNodeIds);
+    var includeSameSource = Boolean(opts.includeSameSource);
+    var mergeAdjacent = opts.mergeAdjacent !== false;
+
+    var looksBin = _dsFindOrCreateBin('SwiftEdit Looks');
+    var alItem = null;
+
+    // Tier A: Auto-import a brand-new independent Adjustment Layer from user's template .prproj
+    if (templatePath) {
+      try {
+        var tplFile = new File(templatePath);
+        if (tplFile.exists) {
+          var beforeItems = [];
+          _etCollectBinClipItems(looksBin, beforeItems, 0);
+          var beforeMap = {};
+          for (var bi = 0; bi < beforeItems.length; bi++) {
+            if (beforeItems[bi].nodeId) beforeMap[String(beforeItems[bi].nodeId)] = true;
+          }
+          app.project.importFiles([templatePath], true, looksBin, false);
+          var afterItems = [];
+          _etCollectBinClipItems(looksBin, afterItems, 0);
+          for (var ai = 0; ai < afterItems.length; ai++) {
+            var cand = afterItems[ai];
+            var cid = cand.nodeId ? String(cand.nodeId) : '';
+            if (!cid || !beforeMap[cid]) {
+              alItem = cand;
+              try { if (alItem.moveBin) alItem.moveBin(looksBin); } catch (_) {}
+              break;
+            }
+          }
+        }
+      } catch (_tplErr) {}
+    }
+
+    // Tier B: Claim an unused Adjustment Layer already sitting in Bin "SwiftEdit Looks"
+    if (!alItem) {
+      var binItems = [];
+      _etCollectBinClipItems(looksBin, binItems, 0);
+      for (var k = 0; k < binItems.length; k++) {
+        var bItem = binItems[k];
+        var bId = bItem.nodeId ? String(bItem.nodeId) : '';
+        if (bId && !usedMap[bId]) {
+          alItem = bItem;
+          break;
+        }
+      }
+    }
+
+    // Tier C: Claim currently selected Adjustment Layer (on Timeline or in Project Bin) if not already owned
+    var alreadyOnTimelineClip = null;
+    if (!alItem) {
+      var selV0 = _etGetSelectedClips(seq, 'video');
+      for (var sv = 0; sv < selV0.length; sv++) {
+        var sCl = selV0[sv].clip;
+        if (sCl && sCl.projectItem && _etIsAdjustmentLayerClip(sCl)) {
+          var sId = sCl.projectItem.nodeId ? String(sCl.projectItem.nodeId) : '';
+          if (sId && !usedMap[sId]) {
+            alItem = sCl.projectItem;
+            alreadyOnTimelineClip = sCl;
+            try { if (alItem.moveBin) alItem.moveBin(looksBin); } catch (_) {}
+            break;
+          }
+        }
+      }
+    }
+
+    if (!alItem && app.getCurrentProjectViewSelection) {
+      try {
+        var projSel = app.getCurrentProjectViewSelection();
+        if (projSel && projSel.length) {
+          for (var ps = 0; ps < projSel.length; ps++) {
+            var pCand = projSel[ps];
+            if (!pCand || pCand.type === ProjectItemType.BIN) continue;
+            var pIsSeq = false;
+            try { pIsSeq = Boolean(pCand.isSequence && pCand.isSequence()); } catch (_) {}
+            if (pIsSeq) continue;
+            var pId = pCand.nodeId ? String(pCand.nodeId) : '';
+            if (pId && !usedMap[pId] && (/adjustment layer|^look_|^al_/i.test(String(pCand.name || '')))) {
+              alItem = pCand;
+              try { if (alItem.moveBin) alItem.moveBin(looksBin); } catch (_) {}
+              break;
+            }
+          }
+        }
+      } catch (_) {}
+    }
+
+    if (!alItem) {
+      return _etStringify({
+        ok: false,
+        needsNewAl: true,
+        error: 'H\u1ebft Adjustment Layer tr\u1ed1ng! M\u1eb9o nhanh: v\u00e0o Bin "SwiftEdit Looks" (ho\u1eb7c Project) ch\u1ecdn 1 Adjustment Layer r\u1ed3i b\u1ea5m Cmd+D (Win: Ctrl+D) v\u00e0i l\u1ea7n \u0111\u1ec3 nh\u00e2n \u0111\u00f4i s\u1eb5n - ho\u1eb7c ch\u1ecdn 1 file .prproj m\u1eabu \u0111\u1ec3 t\u1ef1 sinh v\u00f4 h\u1ea1n.'
+      });
+    }
+
+    var safeName = rawName ? ('Look_' + rawName) : ('Look_' + (Number(opts.slotNumber) || 1));
+    try { alItem.name = safeName; } catch (_) {}
+    try { if (alItem.setColorLabel) alItem.setColorLabel(labelColorIndex); } catch (_) {}
+
+    var nodeId = alItem.nodeId ? String(alItem.nodeId) : '';
+    var placedCount = 0;
+    var trackNames = [];
+    var firstPlaced = alreadyOnTimelineClip;
+    var skippedBlocked = 0;
+
+    if (!alreadyOnTimelineClip) {
+      var ranges = _etGatherLookTargetRanges(seq, includeSameSource, mergeAdjacent);
+      if (ranges.length) {
+        var lookNodeMap = _etBuildNodeIdSet(opts.usedNodeIds);
+        if (nodeId) lookNodeMap[nodeId] = true;
+        for (var r = 0; r < ranges.length; r++) {
+          var resPlace = _etPlaceSingleLookRange(seq, alItem, ranges[r], lookNodeMap);
+          if (resPlace.ok) {
+            placedCount++;
+            trackNames.push('V' + (resPlace.trackIndex + 1));
+            if (!firstPlaced) firstPlaced = resPlace.clip;
+          } else {
+            skippedBlocked++;
+          }
+        }
+      }
+    } else {
+      placedCount = 1;
+    }
+
+    if (firstPlaced) {
+      _etDeselectAllClips(seq);
+      try { firstPlaced.setSelected(true, true); } catch (_) {}
+    }
+
+    return _etStringify({
+      ok: true,
+      nodeId: nodeId,
+      name: String(alItem.name || safeName),
+      labelColorIndex: labelColorIndex,
+      placedCount: placedCount,
+      skippedBlocked: skippedBlocked,
+      tracks: trackNames
+    });
+  } catch (e) {
+    return _etStringify({ ok: false, error: String(e) });
+  }
+}
+
+function dowstreamApplyLookToSelection(optionsJson) {
+  try {
+    var seq = app.project && app.project.activeSequence;
+    if (!seq) return _etStringify({ ok: false, error: 'Ch\u01b0a m\u1edf Sequence.' });
+
+    var opts = _etParseJson(optionsJson);
+    var nodeId = String(opts.nodeId || '');
+    var lookName = String(opts.lookName || '');
+    var includeSameSource = Boolean(opts.includeSameSource);
+    var mergeAdjacent = opts.mergeAdjacent !== false;
+    var lookNodeMap = _etBuildNodeIdSet(opts.knownLookNodeIds);
+    if (nodeId) lookNodeMap[nodeId] = true;
+
+    var alItem = nodeId ? _etFindProjectItemByNodeId(app.project.rootItem, nodeId, 0) : null;
+    if (!alItem && lookName) {
+      var looksBin = _dsFindOrCreateBin('SwiftEdit Looks');
+      var binItems = [];
+      _etCollectBinClipItems(looksBin, binItems, 0);
+      for (var i = 0; i < binItems.length; i++) {
+        if (String(binItems[i].name || '') === lookName) {
+          alItem = binItems[i];
+          break;
+        }
+      }
+    }
+    if (!alItem) {
+      return _etStringify({
+        ok: false,
+        error: 'Kh\u00f4ng t\u00ecm th\u1ea5y Adjustment Layer c\u1ee7a b\u1ed1i c\u1ea3nh n\u00e0y trong Project hi\u1ec7n t\u1ea1i.'
+      });
+    }
+
+    var ranges = _etGatherLookTargetRanges(seq, includeSameSource, mergeAdjacent);
+    if (!ranges.length) {
+      return _etStringify({ ok: false, error: 'H\u00e3y ch\u1ecdn \u00edt nh\u1ea5t 1 clip Video tr\u00ean Timeline \u0111\u1ec3 \u00e1p b\u1ed1i c\u1ea3nh m\u00e0u.' });
+    }
+
+    var applied = 0;
+    var blocked = 0;
+    var tracks = [];
+    for (var r = 0; r < ranges.length; r++) {
+      var resP = _etPlaceSingleLookRange(seq, alItem, ranges[r], lookNodeMap);
+      if (resP.ok) {
+        applied++;
+        tracks.push('V' + (resP.trackIndex + 1));
+      } else {
+        blocked++;
+      }
+    }
+
+    if (applied === 0 && blocked > 0) {
+      return _etStringify({
+        ok: false,
+        error: 'Kh\u00f4ng c\u00f3 Video Track tr\u1ed1ng ph\u00eda tr\u00ean clip (b\u1ecb ch\u1eb7n b\u1edfi Overlay/Meme). H\u00e3y th\u00eam 1 track tr\u1ed1ng gi\u1eefa clip v\u00e0 Overlay r\u1ed3i th\u1eed l\u1ea1i.'
+      });
+    }
+
+    return _etStringify({
+      ok: true,
+      appliedCount: applied,
+      blockedCount: blocked,
+      tracks: tracks,
+      nodeId: String(alItem.nodeId || nodeId)
+    });
+  } catch (e) {
+    return _etStringify({ ok: false, error: String(e) });
+  }
+}
+
+function dowstreamScanLooksBin() {
+  try {
+    var seq = app.project && app.project.activeSequence;
+    var looksBin = _dsFindOrCreateBin('SwiftEdit Looks');
+    var binItems = [];
+    _etCollectBinClipItems(looksBin, binItems, 0);
+
+    var usageMap = {};
+    if (seq && seq.videoTracks) {
+      for (var vt = 0; vt < seq.videoTracks.numTracks; vt++) {
+        var tr = seq.videoTracks[vt];
+        for (var c = 0; c < tr.clips.numItems; c++) {
+          var cl = tr.clips[c];
+          if (cl && cl.projectItem && cl.projectItem.nodeId) {
+            var nid = String(cl.projectItem.nodeId);
+            usageMap[nid] = (usageMap[nid] || 0) + 1;
+          }
+        }
+      }
+    }
+
+    var items = [];
+    for (var i = 0; i < binItems.length; i++) {
+      var it = binItems[i];
+      var id = it.nodeId ? String(it.nodeId) : '';
+      var lbl = 4;
+      try { if (it.getColorLabel) lbl = Number(it.getColorLabel()); } catch (_) {}
+      items.push({
+        nodeId: id,
+        name: String(it.name || 'Adjustment Layer'),
+        colorLabel: isFinite(lbl) ? lbl : 4,
+        usageCount: usageMap[id] || 0
+      });
+    }
+
+    return _etStringify({
+      ok: true,
+      items: items,
+      projectPath: String((app.project && app.project.path) || '')
+    });
+  } catch (e) {
+    return _etStringify({ ok: false, error: String(e) });
+  }
+}
+
+function dowstreamFocusLookOnTimeline(optionsJson) {
+  try {
+    var seq = app.project && app.project.activeSequence;
+    if (!seq) return _etStringify({ ok: false, error: 'Ch\u01b0a m\u1edf Sequence.' });
+
+    var opts = _etParseJson(optionsJson);
+    var nodeId = String(opts.nodeId || '');
+    var selectAll = Boolean(opts.selectAll);
+    if (!nodeId) return _etStringify({ ok: false, error: 'Thi\u1ebfu nodeId c\u1ee7a b\u1ed1i c\u1ea3nh.' });
+
+    var matches = [];
+    for (var vt = 0; vt < seq.videoTracks.numTracks; vt++) {
+      var tr = seq.videoTracks[vt];
+      for (var c = 0; c < tr.clips.numItems; c++) {
+        var cl = tr.clips[c];
+        if (cl && cl.projectItem && String(cl.projectItem.nodeId || '') === nodeId) {
+          matches.push({ clip: cl, startSec: Number(cl.start.seconds), endSec: Number(cl.end.seconds) });
+        }
+      }
+    }
+
+    if (!matches.length) {
+      return _etStringify({ ok: false, error: 'Ch\u01b0a c\u00f3 clip n\u00e0o tr\u00ean Sequence \u0111ang d\u00f9ng b\u1ed1i c\u1ea3nh n\u00e0y.' });
+    }
+
+    matches.sort(function (a, b) { return a.startSec - b.startSec; });
+    _etDeselectAllClips(seq);
+
+    var phSec = seq.getPlayerPosition ? Number(seq.getPlayerPosition().seconds) : 0;
+    var best = matches[0];
+    var bestDist = Math.abs((best.startSec + best.endSec) * 0.5 - phSec);
+    for (var i = 0; i < matches.length; i++) {
+      if (selectAll) {
+        try { matches[i].clip.setSelected(true, true); } catch (_) {}
+      }
+      var dist = Math.abs((matches[i].startSec + matches[i].endSec) * 0.5 - phSec);
+      if (dist < bestDist) {
+        bestDist = dist;
+        best = matches[i];
+      }
+    }
+
+    if (!selectAll) {
+      try { best.clip.setSelected(true, true); } catch (_) {}
+    }
+
+    var jumpSec = best.startSec + Math.min(0.2, (best.endSec - best.startSec) * 0.5);
+    try { seq.setPlayerPosition(_etMakeTime(jumpSec).ticks); } catch (_) {}
+
+    return _etStringify({ ok: true, count: matches.length, jumpedSec: Number(jumpSec.toFixed(2)) });
+  } catch (e) {
+    return _etStringify({ ok: false, error: String(e) });
+  }
+}
+
+function dowstreamJumpToNextUncoloredClip(optionsJson) {
+  try {
+    var seq = app.project && app.project.activeSequence;
+    if (!seq) return _etStringify({ ok: false, error: 'Ch\u01b0a m\u1edf Sequence.' });
+
+    var normalBlendVal = _etGetSequenceNormalBlendValue(seq);
+    var lumetriNames = ['AE.ADBE Lumetri', 'ADBE Lumetri', 'Lumetri Color'];
+
+    // Collect all Adjustment Layer spans for fast coverage test
+    var alSpans = [];
+    for (var at = 0; at < seq.videoTracks.numTracks; at++) {
+      var aTr = seq.videoTracks[at];
+      for (var ac = 0; ac < aTr.clips.numItems; ac++) {
+        var acl = aTr.clips[ac];
+        if (acl && _etIsAdjustmentLayerClip(acl)) {
+          alSpans.push({
+            trackIndex: at,
+            startSec: Number(acl.start.seconds),
+            endSec: Number(acl.end.seconds)
+          });
+        }
+      }
+    }
+
+    var uncolored = [];
+    for (var vt = 0; vt < seq.videoTracks.numTracks; vt++) {
+      var tr = seq.videoTracks[vt];
+      for (var c = 0; c < tr.clips.numItems; c++) {
+        var cl = tr.clips[c];
+        if (!cl || !cl.projectItem) continue;
+        if (_etIsAdjustmentLayerClip(cl) || _etIsOverlayClip(cl, normalBlendVal)) continue;
+
+        var cs = Number(cl.start.seconds);
+        var ce = Number(cl.end.seconds);
+        var mid = (cs + ce) * 0.5;
+        var hasColor = Boolean(_etFindComponent(cl, lumetriNames));
+        if (!hasColor) {
+          for (var s = 0; s < alSpans.length; s++) {
+            if (alSpans[s].trackIndex > vt && alSpans[s].startSec <= mid + 0.02 && alSpans[s].endSec >= mid - 0.02) {
+              hasColor = true;
+              break;
+            }
+          }
+        }
+        if (!hasColor) {
+          uncolored.push({ clip: cl, trackIndex: vt, startSec: cs, endSec: ce, name: String(cl.name || '') });
+        }
+      }
+    }
+
+    if (!uncolored.length) {
+      return _etStringify({ ok: true, found: false, remaining: 0 });
+    }
+
+    uncolored.sort(function (a, b) {
+      if (Math.abs(a.startSec - b.startSec) > 0.01) return a.startSec - b.startSec;
+      return a.trackIndex - b.trackIndex;
+    });
+
+    var phSec = seq.getPlayerPosition ? Number(seq.getPlayerPosition().seconds) : 0;
+    var chosen = uncolored[0];
+    for (var u = 0; u < uncolored.length; u++) {
+      if (uncolored[u].startSec > phSec + 0.05) {
+        chosen = uncolored[u];
+        break;
+      }
+    }
+
+    _etDeselectAllClips(seq);
+    try { chosen.clip.setSelected(true, true); } catch (_) {}
+    var jumpSec = chosen.startSec + Math.min(0.2, (chosen.endSec - chosen.startSec) * 0.5);
+    try { seq.setPlayerPosition(_etMakeTime(jumpSec).ticks); } catch (_) {}
+
+    return _etStringify({
+      ok: true,
+      found: true,
+      remaining: uncolored.length,
+      clipName: chosen.name,
+      track: 'V' + (chosen.trackIndex + 1),
+      startSec: Number(chosen.startSec.toFixed(2))
+    });
+  } catch (e) {
+    return _etStringify({ ok: false, error: String(e) });
+  }
+}
+
+function dowstreamApplyLutToSelection(optionsJson) {
+  try {
+    var seq = app.project && app.project.activeSequence;
+    if (!seq) return _etStringify({ ok: false, error: 'Ch\u01b0a m\u1edf Sequence.' });
+
+    var opts = _etParseJson(optionsJson);
+    var lutPath = String(opts.lutPath || '');
+    var slot = String(opts.slot || 'creative'); // creative | input
+    var intensity = Number(opts.intensity);
+    if (!isFinite(intensity)) intensity = 100;
+    intensity = Math.max(0, Math.min(200, intensity));
+
+    if (!lutPath) return _etStringify({ ok: false, error: 'Ch\u01b0a ch\u1ecdn file LUT (.cube).' });
+    var selected = _etGetSelectedClips(seq, 'video');
+    if (!selected.length) {
+      return _etStringify({ ok: false, error: 'H\u00e3y ch\u1ecdn \u00edt nh\u1ea5t 1 clip ho\u1eb7c Adjustment Layer \u0111\u1ec3 g\u1eafn LUT.' });
+    }
+
+    var qeSeq = _etEnsureQE();
+    var lumetriNames = ['AE.ADBE Lumetri', 'ADBE Lumetri', 'Lumetri Color'];
+    var applied = 0;
+
+    for (var i = 0; i < selected.length; i++) {
+      var entry = selected[i];
+      var lumComp = _etAddEffectIfMissing(qeSeq, entry, lumetriNames, 'Lumetri Color', false);
+      if (!lumComp || !lumComp.properties) continue;
+
+      var targetParam = null;
+      var intensityParam = null;
+      for (var p = 0; p < lumComp.properties.numItems; p++) {
+        var prop = lumComp.properties[p];
+        if (!prop) continue;
+        var dn = String(prop.displayName || '');
+        if (slot === 'input' && /^input lut$/i.test(dn)) {
+          targetParam = prop;
+        } else if (slot !== 'input' && /^look$/i.test(dn)) {
+          targetParam = prop;
+        } else if (/^intensity$/i.test(dn)) {
+          intensityParam = prop;
+        }
+      }
+      if (targetParam) {
+        try {
+          targetParam.setValue(lutPath, true);
+          if (slot !== 'input' && intensityParam) {
+            intensityParam.setValue(intensity, true);
+          }
+          applied++;
+        } catch (_setErr) {}
+      }
+    }
+
+    if (applied === 0) {
+      return _etStringify({
+        ok: false,
+        error: 'Premiere kh\u00f4ng cho g\u1eafn tr\u1ef1c ti\u1ebfp file .cube qua thu\u1ed9c t\u00ednh Lumetri tr\u00ean phi\u00ean b\u1ea3n n\u00e0y.'
+      });
+    }
+    return _etStringify({ ok: true, applied: applied, slot: slot, intensity: intensity });
   } catch (e) {
     return _etStringify({ ok: false, error: String(e) });
   }

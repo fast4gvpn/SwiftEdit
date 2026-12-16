@@ -1,7 +1,9 @@
 (function () {
   'use strict';
 
-  var COLOR_SLOTS_KEY = 'dowstream.colorSlots.v1';
+  var LOOK_GALLERY_KEY = 'swiftedit.lookGallery.v1';
+  var LOOK_AL_TPL_KEY = 'swiftedit.lookAlTemplate.v1';
+  var LUT_PRESETS_KEY = 'swiftedit.lutPresets.v1';
   var MASK_TPL_KEY = 'dowstream.maskTemplate.v1';
   var MOGRT_TPL_KEY = 'dowstream.mogrtTemplate.v1';
   var SUB_SETTINGS_KEY = 'swiftedit.subSettings.v1';
@@ -17,7 +19,9 @@
   var hotkeyDaemonProc = null;
 
   var tkState = {
-    colorSlots: [null, null, null, null, null, null],
+    lookGallery: [],
+    lutPresets: [],
+    lookAlTemplatePath: '',
     maskTemplatePath: '',
     lastBeatPlan: null,
     capturedCombo: '',
@@ -376,23 +380,40 @@
     });
   }
 
-  /* 2. Color Sync & Dynamic Memory Slots (6 default + Add + Disk Persistence) */
-  function getColorSlotsFilePath() {
-    if (!appBridge || !appBridge.hasNode || !nodePath) return '';
-    try {
-      var os = appBridge.nodeRequire('os');
-      var baseDir = process.platform === 'win32'
-        ? nodePath.join(process.env.LOCALAPPDATA || nodePath.join(os.homedir(), 'AppData', 'Local'), 'SwiftEdit')
-        : nodePath.join(os.homedir(), '.swiftedit');
-      return nodePath.join(baseDir, 'color_slots.json');
-    } catch (_) {
-      return '';
+  /* 2. Visual Look Gallery (Source Adjustment Layer • 100% Curves / Live Sync) & LUT .cube Library */
+  var LOOK_LABEL_PALETTE = [
+    { idx: 4, hex: '#a855f7' }, // Violet
+    { idx: 3, hex: '#38bdf8' }, // Cerulean
+    { idx: 5, hex: '#22c55e' }, // Forest
+    { idx: 2, hex: '#f59e0b' }, // Mango
+    { idx: 1, hex: '#f43f5e' }, // Rose
+    { idx: 8, hex: '#14b8a6' }, // Teal
+    { idx: 7, hex: '#eab308' }, // Yellow
+    { idx: 9, hex: '#3b82f6' }, // Blue
+    { idx: 6, hex: '#ec4899' }, // Magenta
+    { idx: 10, hex: '#818cf8' } // Lavender
+  ];
+
+  function getLabelColorHex(labelIdx) {
+    for (var i = 0; i < LOOK_LABEL_PALETTE.length; i++) {
+      if (LOOK_LABEL_PALETTE[i].idx === Number(labelIdx)) return LOOK_LABEL_PALETTE[i].hex;
     }
+    return LOOK_LABEL_PALETTE[Math.abs(Number(labelIdx) || 0) % LOOK_LABEL_PALETTE.length].hex;
   }
 
-  function persistColorSlots() {
-    var json = JSON.stringify(tkState.colorSlots);
-    var fp = getColorSlotsFilePath();
+  function getLookGalleryFilePath() {
+    var dir = getSwiftEditDataDir();
+    return dir && nodePath ? nodePath.join(dir, 'look_gallery.json') : '';
+  }
+
+  function getLutPresetsFilePath() {
+    var dir = getSwiftEditDataDir();
+    return dir && nodePath ? nodePath.join(dir, 'lut_presets.json') : '';
+  }
+
+  function persistLookGallery() {
+    var json = JSON.stringify(tkState.lookGallery || []);
+    var fp = getLookGalleryFilePath();
     if (fp && appBridge && appBridge.hasNode) {
       try {
         var fs = appBridge.nodeRequire('fs');
@@ -400,259 +421,569 @@
         fs.writeFileSync(fp, json, 'utf8');
       } catch (_) {}
     }
-    try {
-      localStorage.setItem(COLOR_SLOTS_KEY, json);
-    } catch (_) {
-      // Ignore QuotaExceededError when large LUT/Curve blobs are stored on disk
-    }
+    try { localStorage.setItem(LOOK_GALLERY_KEY, json); } catch (_) {}
   }
 
-  function loadColorSlots() {
-    var loaded = null;
-    var fp = getColorSlotsFilePath();
+  function persistLutPresets() {
+    var json = JSON.stringify(tkState.lutPresets || []);
+    var fp = getLutPresetsFilePath();
     if (fp && appBridge && appBridge.hasNode) {
       try {
         var fs = appBridge.nodeRequire('fs');
-        if (fs.existsSync(fp)) {
-          loaded = JSON.parse(fs.readFileSync(fp, 'utf8'));
-        }
+        fs.mkdirSync(nodePath.dirname(fp), { recursive: true });
+        fs.writeFileSync(fp, json, 'utf8');
       } catch (_) {}
     }
-    if (!loaded) {
+    try { localStorage.setItem(LUT_PRESETS_KEY, json); } catch (_) {}
+  }
+
+  function loadLookGalleryAndLuts() {
+    var loadedLooks = null;
+    var fpLooks = getLookGalleryFilePath();
+    if (fpLooks && appBridge && appBridge.hasNode) {
       try {
-        loaded = JSON.parse(localStorage.getItem(COLOR_SLOTS_KEY) || '[]');
+        var fs = appBridge.nodeRequire('fs');
+        if (fs.existsSync(fpLooks)) loadedLooks = JSON.parse(fs.readFileSync(fpLooks, 'utf8'));
       } catch (_) {}
     }
-    if (Array.isArray(loaded) && loaded.length >= 4) {
-      tkState.colorSlots = loaded;
-      while (tkState.colorSlots.length < 6) tkState.colorSlots.push(null);
+    if (!loadedLooks) {
+      try { loadedLooks = JSON.parse(localStorage.getItem(LOOK_GALLERY_KEY) || '[]'); } catch (_) {}
     }
-    renderColorSlots();
+    tkState.lookGallery = Array.isArray(loadedLooks) ? loadedLooks : [];
+
+    var loadedLuts = null;
+    var fpLuts = getLutPresetsFilePath();
+    if (fpLuts && appBridge && appBridge.hasNode) {
+      try {
+        var fs2 = appBridge.nodeRequire('fs');
+        if (fs2.existsSync(fpLuts)) loadedLuts = JSON.parse(fs2.readFileSync(fpLuts, 'utf8'));
+      } catch (_) {}
+    }
+    if (!loadedLuts) {
+      try { loadedLuts = JSON.parse(localStorage.getItem(LUT_PRESETS_KEY) || '[]'); } catch (_) {}
+    }
+    tkState.lutPresets = Array.isArray(loadedLuts) ? loadedLuts : [];
+
+    try {
+      tkState.lookAlTemplatePath = localStorage.getItem(LOOK_AL_TPL_KEY) || '';
+      if ($('lookAlTemplateInput')) $('lookAlTemplateInput').value = tkState.lookAlTemplatePath;
+    } catch (_) {}
+
+    renderLookGallery();
+    renderLutPresets();
   }
 
-  function getSlotDefaultName(idx) {
-    var defaults = ['Cam Toàn', 'Cam Cận', 'Sân Khấu', 'Ngoại Cảnh', 'Slow-mo', 'Dự Phòng'];
-    return defaults[idx] || ('Mẫu Màu ' + (idx + 1));
+  function toThumbFileUrl(filePath) {
+    if (!filePath) return '';
+    var normalized = String(filePath).replace(/\\/g, '/');
+    if (/^[A-Za-z]:\//.test(normalized)) normalized = '/' + normalized;
+    return 'file://' + encodeURI(normalized).replace(/#/g, '%23') + '?t=' + Date.now();
   }
 
-  function renderColorSlots() {
-    var box = $('colorSlotsBox');
+  async function capturePlayheadThumbnail(prefix) {
+    if (!appBridge || !appBridge.isCEP || !appBridge.hasNode || !nodePath) return '';
+    try {
+      var fs = appBridge.nodeRequire('fs');
+      var dir = nodePath.join(getSwiftEditDataDir(), 'look_thumbs');
+      fs.mkdirSync(dir, { recursive: true });
+      var stamp = Date.now() + '_' + Math.random().toString(36).slice(2, 6);
+      var rawPng = nodePath.join(dir, (prefix || 'look') + '_' + stamp + '.png');
+      var exp = await appBridge.evalPremiere(
+        'dowstreamExportCurrentFramePNG(' + JSON.stringify(JSON.stringify({ outputPath: rawPng, importToBin: false })) + ')'
+      );
+      if (!exp || !exp.ok) return '';
+
+      var actualRaw = '';
+      if (fs.existsSync(rawPng)) actualRaw = rawPng;
+      else if (fs.existsSync(rawPng + '.png')) actualRaw = rawPng + '.png';
+      if (!actualRaw) return '';
+
+      if (mediaEngine && childProcess) {
+        var bins = mediaEngine.resolveBinaries(appBridge.getExtensionRoot());
+        if (bins && bins.ffmpeg) {
+          var jpgOut = nodePath.join(dir, (prefix || 'look') + '_' + stamp + '.jpg');
+          var okJpg = await new Promise(function (resolve) {
+            childProcess.execFile(
+              bins.ffmpeg,
+              ['-y', '-v', 'error', '-i', actualRaw, '-vf', 'scale=320:-2', '-q:v', '4', jpgOut],
+              { timeout: 6000 },
+              function (err) { resolve(!err && fs.existsSync(jpgOut)); }
+            );
+          });
+          if (okJpg) {
+            try { fs.unlinkSync(actualRaw); } catch (_) {}
+            return jpgOut;
+          }
+        }
+      }
+      return actualRaw;
+    } catch (_) {
+      return '';
+    }
+  }
+
+  function renderLookGallery() {
+    var grid = $('lookGalleryGrid');
+    if (!grid) return;
+    grid.innerHTML = '';
+
+    var q = ($('lookSearchInput') ? $('lookSearchInput').value : '').trim().toLowerCase();
+    var filtered = (tkState.lookGallery || []).filter(function (lk) {
+      if (!q) return true;
+      var hay = (String(lk.displayName || '') + ' ' + String(lk.binName || '')).toLowerCase();
+      return hay.indexOf(q) >= 0;
+    });
+
+    if (!filtered.length) {
+      var empty = document.createElement('div');
+      empty.className = 'hint-text';
+      empty.style.gridColumn = '1 / -1';
+      empty.style.padding = '8px 4px';
+      empty.textContent = q
+        ? 'Không tìm thấy bối cảnh nào khớp "' + q + '".'
+        : 'Chưa có bối cảnh nào. Chọn 1 clip trên Timeline rồi bấm "+ Lưu Bối Cảnh" (hoặc bấm "🔄 Quét Bin")!';
+      grid.appendChild(empty);
+      return;
+    }
+
+    var fs = (appBridge && appBridge.hasNode) ? appBridge.nodeRequire('fs') : null;
+    filtered.forEach(function (lk) {
+      var card = document.createElement('div');
+      card.className = 'look-card';
+
+      var thumbWrap = document.createElement('div');
+      thumbWrap.className = 'look-thumb-wrap';
+      thumbWrap.title = 'Click để Áp bối cảnh "' + (lk.displayName || lk.binName || '') + '" lên các clip đang chọn';
+
+      var strip = document.createElement('div');
+      strip.className = 'look-label-strip';
+      strip.style.background = getLabelColorHex(lk.labelColorIndex);
+      thumbWrap.appendChild(strip);
+
+      var hasThumb = Boolean(lk.thumbPath && (!fs || fs.existsSync(lk.thumbPath)));
+      if (hasThumb) {
+        var img = document.createElement('img');
+        img.src = toThumbFileUrl(lk.thumbPath);
+        img.alt = lk.displayName || '';
+        thumbWrap.appendChild(img);
+      } else {
+        var ph = document.createElement('div');
+        ph.className = 'look-thumb-empty';
+        ph.textContent = '🎨 ' + (lk.displayName || lk.binName || 'Look');
+        thumbWrap.appendChild(ph);
+      }
+
+      if (Number(lk.usageCount) > 0) {
+        var badge = document.createElement('span');
+        badge.className = 'look-usage-badge';
+        badge.textContent = lk.usageCount + ' đoạn';
+        thumbWrap.appendChild(badge);
+      }
+
+      var ov = document.createElement('div');
+      ov.className = 'look-apply-overlay';
+      ov.textContent = '⚡ Bấm để Áp';
+      thumbWrap.appendChild(ov);
+
+      thumbWrap.addEventListener('click', function () {
+        applyLookCard(lk.id);
+      });
+
+      var body = document.createElement('div');
+      body.className = 'look-card-body';
+
+      var nameEl = document.createElement('div');
+      nameEl.className = 'look-card-name';
+      nameEl.title = 'Nháy đúp để đổi tên bối cảnh';
+      nameEl.textContent = lk.displayName || lk.binName || 'Bối cảnh';
+      nameEl.addEventListener('dblclick', function () {
+        var next = window.prompt('Đổi tên bối cảnh:', lk.displayName || '');
+        if (next && next.trim()) {
+          lk.displayName = next.trim();
+          persistLookGallery();
+          renderLookGallery();
+        }
+      });
+
+      var acts = document.createElement('div');
+      acts.className = 'look-card-actions';
+
+      var applyBtn = document.createElement('button');
+      applyBtn.type = 'button';
+      applyBtn.className = 'mini-btn look-apply-btn';
+      applyBtn.textContent = 'Áp';
+      applyBtn.title = 'Thả Adjustment Layer bối cảnh này lên các clip đang chọn (100% Curves)';
+      applyBtn.addEventListener('click', function () { applyLookCard(lk.id); });
+
+      var editBtn = document.createElement('button');
+      editBtn.type = 'button';
+      editBtn.className = 'mini-btn';
+      editBtn.textContent = '🎨';
+      editBtn.title = 'Nhảy tới 1 đoạn đang dùng bối cảnh này để sửa màu ở tab Source';
+      editBtn.addEventListener('click', function () { focusLookCard(lk.id, false); });
+
+      var selBtn = document.createElement('button');
+      selBtn.type = 'button';
+      selBtn.className = 'mini-btn';
+      selBtn.textContent = '🎯';
+      selBtn.title = 'Bôi chọn tất cả các đoạn đang dùng bối cảnh này trên Timeline';
+      selBtn.addEventListener('click', function () { focusLookCard(lk.id, true); });
+
+      var camBtn = document.createElement('button');
+      camBtn.type = 'button';
+      camBtn.className = 'mini-btn';
+      camBtn.textContent = '📷';
+      camBtn.title = 'Chụp lại ảnh Thumbnail từ khung hình tại Playhead';
+      camBtn.addEventListener('click', function () { resnapLookThumbnail(lk.id); });
+
+      var delBtn = document.createElement('button');
+      delBtn.type = 'button';
+      delBtn.className = 'mini-btn';
+      delBtn.textContent = '✕';
+      delBtn.title = 'Gỡ thẻ này khỏi Gallery (không xóa clip trên Timeline)';
+      delBtn.addEventListener('click', function () {
+        tkState.lookGallery = tkState.lookGallery.filter(function (x) { return x.id !== lk.id; });
+        persistLookGallery();
+        renderLookGallery();
+      });
+
+      acts.appendChild(applyBtn);
+      acts.appendChild(editBtn);
+      acts.appendChild(selBtn);
+      acts.appendChild(camBtn);
+      acts.appendChild(delBtn);
+
+      body.appendChild(nameEl);
+      body.appendChild(acts);
+      card.appendChild(thumbWrap);
+      card.appendChild(body);
+      grid.appendChild(card);
+    });
+  }
+
+  function renderLutPresets() {
+    var box = $('lutPresetsBox');
     if (!box) return;
     box.innerHTML = '';
-    for (var i = 0; i < tkState.colorSlots.length; i++) {
-      var slot = tkState.colorSlots[i];
-      var hasData = Boolean(slot && (slot.hasVault || (slot.values && slot.values.length) || (slot.instances && slot.instances.length)));
-      var customLabel = (slot && slot.customLabel) ? slot.customLabel : getSlotDefaultName(i);
+
+    if (!tkState.lutPresets || !tkState.lutPresets.length) {
+      var empty = document.createElement('div');
+      empty.className = 'hint-text';
+      empty.textContent = 'Chưa có LUT .cube nào. Bấm "+ Thêm .cube" để lưu bộ màu dùng xuyên suốt mọi Project!';
+      box.appendChild(empty);
+      return;
+    }
+
+    var fs = (appBridge && appBridge.hasNode) ? appBridge.nodeRequire('fs') : null;
+    tkState.lutPresets.forEach(function (lut) {
       var row = document.createElement('div');
       row.className = 'slot-item';
-      row.setAttribute('data-slot', String(i));
+
+      var left = document.createElement('div');
+      left.style.display = 'flex';
+      left.style.alignItems = 'center';
+      left.style.gap = '6px';
+      left.style.minWidth = '0';
+      left.style.flex = '1';
+
+      if (lut.thumbPath && (!fs || fs.existsSync(lut.thumbPath))) {
+        var img = document.createElement('img');
+        img.className = 'lut-thumb-mini';
+        img.src = toThumbFileUrl(lut.thumbPath);
+        img.alt = lut.name || '';
+        left.appendChild(img);
+      }
 
       var label = document.createElement('span');
       label.className = 'slot-name';
-      label.title = 'Nháy đúp để đổi tên ô màu này';
-      label.textContent = 'Ô ' + (i + 1) + ': ' + customLabel + (hasData ? (' ✓ [' + (slot.clipName || 'Đã lưu') + ']') : ' (Trống)');
-      (function (slotIdx, curLabel) {
-        label.addEventListener('dblclick', function () {
-          var nextName = window.prompt('Đổi tên Ô ' + (slotIdx + 1) + ':', curLabel);
-          if (nextName && nextName.trim()) {
-            var curObj = tkState.colorSlots[slotIdx] || {};
-            curObj.customLabel = nextName.trim();
-            tkState.colorSlots[slotIdx] = curObj;
-            persistColorSlots();
-            renderColorSlots();
-          }
-        });
-      })(i, customLabel);
+      label.title = lut.filePath || '';
+      label.textContent = lut.name || 'LUT';
+      left.appendChild(label);
 
-      var actions = document.createElement('div');
-      actions.className = 'recent-actions';
-
-      var saveBtn = document.createElement('button');
-      saveBtn.className = 'mini-btn slot-save-btn';
-      saveBtn.type = 'button';
-      saveBtn.setAttribute('data-slot', String(i));
-      saveBtn.textContent = 'Lưu';
+      var acts = document.createElement('div');
+      acts.className = 'recent-actions';
 
       var applyBtn = document.createElement('button');
-      applyBtn.className = 'mini-btn slot-apply-btn';
       applyBtn.type = 'button';
-      applyBtn.setAttribute('data-slot', String(i));
-      applyBtn.textContent = 'Áp màu';
+      applyBtn.className = 'mini-btn';
+      applyBtn.textContent = 'Áp LUT';
+      applyBtn.addEventListener('click', function () { applyLutPreset(lut.id); });
 
-      actions.appendChild(saveBtn);
-      actions.appendChild(applyBtn);
+      var delBtn = document.createElement('button');
+      delBtn.type = 'button';
+      delBtn.className = 'mini-btn';
+      delBtn.textContent = '✕';
+      delBtn.title = 'Xóa LUT này khỏi thư viện';
+      delBtn.addEventListener('click', function () {
+        tkState.lutPresets = tkState.lutPresets.filter(function (x) { return x.id !== lut.id; });
+        persistLutPresets();
+        renderLutPresets();
+      });
 
-      if (hasData && slot && slot.hasVault && slot.isAL) {
-        var alBtn = document.createElement('button');
-        alBtn.className = 'mini-btn slot-al-btn';
-        alBtn.type = 'button';
-        alBtn.setAttribute('data-slot', String(i));
-        alBtn.title = 'Thả nhanh Adjustment Layer mang sẵn 100% màu Ô này lên trên các clip đang chọn';
-        alBtn.textContent = '+AL';
-        actions.appendChild(alBtn);
-      }
-
-      if (hasData) {
-        var clearBtn = document.createElement('button');
-        clearBtn.className = 'mini-btn slot-clear-btn';
-        clearBtn.type = 'button';
-        clearBtn.setAttribute('data-slot', String(i));
-        clearBtn.title = 'Xóa trống màu đã lưu trong ô này (reset về Trống)';
-        clearBtn.textContent = '↺';
-        actions.appendChild(clearBtn);
-      }
-
-      if (i >= 6) {
-        var delBtn = document.createElement('button');
-        delBtn.className = 'mini-btn slot-del-btn';
-        delBtn.type = 'button';
-        delBtn.setAttribute('data-slot', String(i));
-        delBtn.title = 'Xóa hẳn ô phụ này';
-        delBtn.textContent = '✕';
-        actions.appendChild(delBtn);
-      }
-
-      row.appendChild(label);
-      row.appendChild(actions);
+      acts.appendChild(applyBtn);
+      acts.appendChild(delBtn);
+      row.appendChild(left);
+      row.appendChild(acts);
       box.appendChild(row);
-    }
+    });
   }
 
   function sleepMs(ms) {
     return new Promise(function (resolve) { setTimeout(resolve, ms); });
   }
 
-  async function saveColorSlot(idx) {
-    var prevCustomLabel = tkState.colorSlots[idx] && tkState.colorSlots[idx].customLabel;
+  async function createNewLookCard() {
+    var rawName = ($('lookNameInput') ? $('lookNameInput').value : '').trim();
+    var slotNum = (tkState.lookGallery ? tkState.lookGallery.length : 0) + 1;
+    var displayName = rawName || ('Bối cảnh ' + (slotNum < 10 ? ('0' + slotNum) : slotNum));
+    var pal = LOOK_LABEL_PALETTE[(slotNum - 1) % LOOK_LABEL_PALETTE.length];
+    var includeSame = Boolean($('lookIncludeSameSourceCheck') && $('lookIncludeSameSourceCheck').checked);
+    var mergeAdj = $('lookMergeAdjacentCheck') ? $('lookMergeAdjacentCheck').checked : true;
+    var tplPath = ($('lookAlTemplateInput') ? $('lookAlTemplateInput').value : tkState.lookAlTemplatePath || '').trim();
+    var usedNodeIds = (tkState.lookGallery || []).map(function (x) { return x.nodeId; }).filter(Boolean);
+
     if (!appBridge.isCEP) {
-      tkState.colorSlots[idx] = {
-        customLabel: prevCustomLabel || '',
-        clipName: 'Clip_Mau_' + (idx + 1),
-        hasVault: true,
-        isAL: true,
-        values: [{ idx: 0, name: 'Exposure', val: 0.5 }],
-        instances: [[{ idx: 0, name: 'Exposure', val: 0.5 }]]
-      };
-      persistColorSlots();
-      renderColorSlots();
-      appBridge.showToast('[Giả lập] Đã lưu màu vào Ô ' + (idx + 1), 'success');
+      tkState.lookGallery.unshift({
+        id: 'look_' + Date.now(),
+        nodeId: 'mock_node_' + slotNum,
+        binName: 'Look_' + displayName,
+        displayName: displayName,
+        labelColorIndex: pal.idx,
+        thumbPath: '',
+        usageCount: 1
+      });
+      if ($('lookNameInput')) $('lookNameInput').value = '';
+      persistLookGallery();
+      renderLookGallery();
+      appBridge.showToast('[Giả lập] Đã tạo bối cảnh "' + displayName + '"!', 'success');
       return;
     }
 
-    var prep = await appBridge.evalPremiere('dowstreamVaultEnsureAndPrepareSave(' + idx + ')');
-    if (!prep || !prep.ok) {
-      appBridge.showToast((prep && prep.error) || 'Không lưu được ô màu.', 'error');
+    var res = await appBridge.evalPremiere(
+      'dowstreamCreateLookFromSelection(' + JSON.stringify(JSON.stringify({
+        name: displayName,
+        slotNumber: slotNum,
+        labelColorIndex: pal.idx,
+        templatePrprojPath: tplPath,
+        usedNodeIds: usedNodeIds,
+        includeSameSource: includeSame,
+        mergeAdjacent: mergeAdj
+      })) + ')'
+    );
+    if (!res || !res.ok) {
+      appBridge.showToast((res && res.error) || 'Không tạo được bối cảnh mới.', 'error');
       return;
     }
 
-    var vaultSaved = false;
-    var bridgeErr = '';
-    if (prep.vaultReady && clipboardBridge) {
-      await sleepMs(100);
-      var copyRes = await clipboardBridge.focusAndCopy();
-      if (copyRes && copyRes.ok) {
-        var sw = await appBridge.evalPremiere('dowstreamVaultSwitchForSave()');
-        if (sw && sw.ok) {
-          await sleepMs(160);
-          var pasteRes = await clipboardBridge.focusAndPaste();
-          await sleepMs(120);
-          var finSave = await appBridge.evalPremiere('dowstreamVaultFinishSave()');
-          vaultSaved = Boolean(pasteRes && pasteRes.ok && finSave && finSave.ok && finSave.savedVerified);
-          if (!vaultSaved) {
-            bridgeErr = (pasteRes && pasteRes.error) || 'Không thể Paste vào _SwiftEdit_Color_Vault (hãy bấm "🔧 Test Quyền Paste").';
-          }
-        } else {
-          await appBridge.evalPremiere('dowstreamVaultFinishSave()');
-        }
-      } else {
-        await appBridge.evalPremiere('dowstreamVaultFinishSave()');
-        bridgeErr = (copyRes && copyRes.error) || '';
-      }
+    var thumb = await capturePlayheadThumbnail('look');
+    tkState.lookGallery.unshift({
+      id: 'look_' + Date.now() + '_' + Math.random().toString(36).slice(2, 5),
+      nodeId: res.nodeId || '',
+      binName: res.name || ('Look_' + displayName),
+      displayName: displayName,
+      labelColorIndex: res.labelColorIndex,
+      thumbPath: thumb,
+      usageCount: Number(res.placedCount) || 0
+    });
+    if ($('lookNameInput')) $('lookNameInput').value = '';
+    persistLookGallery();
+    renderLookGallery();
+    appBridge.showToast(
+      '🎨 Đã tạo "' + displayName + '" (phủ ' + (res.placedCount || 0) + ' đoạn) — hãy chỉnh màu ở tab Source trong Effect Controls!',
+      'success'
+    );
+  }
+
+  async function applyLookCard(lookId) {
+    var lk = (tkState.lookGallery || []).find(function (x) { return x.id === lookId; });
+    if (!lk) return;
+    var includeSame = Boolean($('lookIncludeSameSourceCheck') && $('lookIncludeSameSourceCheck').checked);
+    var mergeAdj = $('lookMergeAdjacentCheck') ? $('lookMergeAdjacentCheck').checked : true;
+    var knownIds = (tkState.lookGallery || []).map(function (x) { return x.nodeId; }).filter(Boolean);
+
+    if (!appBridge.isCEP) {
+      lk.usageCount = (Number(lk.usageCount) || 0) + 1;
+      persistLookGallery();
+      renderLookGallery();
+      appBridge.showToast('[Giả lập] Đã áp bối cảnh "' + lk.displayName + '"!', 'success');
+      return;
     }
 
-    tkState.colorSlots[idx] = {
-      customLabel: prevCustomLabel || '',
-      clipName: prep.clipName,
-      hasVault: vaultSaved,
-      isAL: Boolean(prep.isAL),
-      values: prep.values || [],
-      instances: prep.instances || (prep.values ? [prep.values] : [])
-    };
-    persistColorSlots();
-    renderColorSlots();
-    if (vaultSaved) {
-      appBridge.showToast('Đã lưu 100% màu (Curves, Wheels, LUT) của "' + prep.clipName + '" vào Ô ' + (idx + 1) + '!', 'success');
-    } else if (bridgeErr) {
-      appBridge.showToast('Đã lưu thông số Basic Ô ' + (idx + 1) + ' (chưa lưu được Curves: ' + bridgeErr + ')', 'error');
+    var res = await appBridge.evalPremiere(
+      'dowstreamApplyLookToSelection(' + JSON.stringify(JSON.stringify({
+        nodeId: lk.nodeId || '',
+        lookName: lk.binName || '',
+        includeSameSource: includeSame,
+        mergeAdjacent: mergeAdj,
+        knownLookNodeIds: knownIds
+      })) + ')'
+    );
+    if (!res || !res.ok) {
+      appBridge.showToast((res && res.error) || 'Không áp được bối cảnh màu.', 'error');
+      return;
+    }
+
+    if (res.nodeId) lk.nodeId = res.nodeId;
+    var msg = '✅ Đã áp "' + lk.displayName + '" lên ' + res.appliedCount + ' đoạn (' + (res.tracks || []).join(', ') + ')!';
+    if (res.blockedCount > 0) msg += ' (' + res.blockedCount + ' đoạn bị chặn bởi Overlay phía trên)';
+    appBridge.showToast(msg, 'success');
+    await scanLooksFromProjectBin(true);
+  }
+
+  async function focusLookCard(lookId, selectAll) {
+    var lk = (tkState.lookGallery || []).find(function (x) { return x.id === lookId; });
+    if (!lk) return;
+    if (!appBridge.isCEP) {
+      appBridge.showToast('[Giả lập] Đã nhảy tới "' + lk.displayName + '"!', 'info');
+      return;
+    }
+    var res = await appBridge.evalPremiere(
+      'dowstreamFocusLookOnTimeline(' + JSON.stringify(JSON.stringify({ nodeId: lk.nodeId || '', selectAll: Boolean(selectAll) })) + ')'
+    );
+    if (!res || !res.ok) {
+      appBridge.showToast((res && res.error) || 'Chưa tìm thấy đoạn nào dùng bối cảnh này.', 'error');
+      return;
+    }
+    if (selectAll) {
+      appBridge.showToast('🎯 Đã bôi chọn ' + res.count + ' đoạn đang dùng "' + lk.displayName + '"!', 'success');
     } else {
-      appBridge.showToast('Đã lưu Lumetri cơ bản của "' + prep.clipName + '" vào Ô ' + (idx + 1), 'success');
+      appBridge.showToast('🎨 Đã chọn "' + lk.displayName + '" @ ' + res.jumpedSec + 's — chỉnh Curves ở tab Source để cập nhật cả nhóm!', 'success');
     }
   }
 
-  async function applyColorSlot(idx, dropAsAL) {
-    var slot = tkState.colorSlots[idx];
-    var hasData = Boolean(slot && (slot.hasVault || (slot.values && slot.values.length) || (slot.instances && slot.instances.length)));
-    if (!hasData) {
-      appBridge.showToast('Ô màu ' + (idx + 1) + ' đang trống — hãy bấm Lưu trước.', 'error');
-      return;
+  async function resnapLookThumbnail(lookId) {
+    var lk = (tkState.lookGallery || []).find(function (x) { return x.id === lookId; });
+    if (!lk || !appBridge.isCEP) return;
+    var thumb = await capturePlayheadThumbnail('look');
+    if (thumb) {
+      lk.thumbPath = thumb;
+      persistLookGallery();
+      renderLookGallery();
+      appBridge.showToast('📷 Đã cập nhật ảnh Thumbnail cho "' + lk.displayName + '"!', 'success');
+    } else {
+      appBridge.showToast('Không chụp được khung hình tại Playhead.', 'error');
     }
+  }
+
+  async function scanLooksFromProjectBin(silent) {
     if (!appBridge.isCEP) {
-      appBridge.showToast('[Giả lập] Đã ' + (dropAsAL ? 'thả +AL màu' : 'áp màu') + ' Ô ' + (idx + 1), 'success');
+      if (!silent) appBridge.showToast('[Giả lập] Đã đồng bộ Bin SwiftEdit Looks.', 'info');
       return;
     }
-
-    var prep = await appBridge.evalPremiere('dowstreamVaultPrepareApply(' + JSON.stringify(JSON.stringify({ slotIndex: idx, dropAsAL: Boolean(dropAsAL) })) + ')');
-    if (!prep || !prep.ok) {
-      appBridge.showToast((prep && prep.error) || 'Không áp được ô màu.', 'error');
+    var res = await appBridge.evalPremiere('dowstreamScanLooksBin()');
+    if (!res || !res.ok) {
+      if (!silent) appBridge.showToast((res && res.error) || 'Không quét được Bin SwiftEdit Looks.', 'error');
       return;
     }
+    var items = res.items || [];
+    var byNodeId = {};
+    (tkState.lookGallery || []).forEach(function (x) {
+      if (x.nodeId) byNodeId[x.nodeId] = x;
+    });
 
-    var bridgeErr = '';
-    if (!prep.useScalarFallback && clipboardBridge) {
-      await sleepMs(160);
-      var cpRes = await clipboardBridge.focusAndCopy();
-      if (!cpRes || !cpRes.ok) {
-        bridgeErr = (cpRes && cpRes.error) || 'Copy từ Vault thất bại.';
-        await appBridge.evalPremiere('dowstreamVaultSelectTargetsForApply(' + JSON.stringify(JSON.stringify({ dropAsAL: false, clearExistingLumetri: false })) + ')');
-        await appBridge.evalPremiere('dowstreamFinishColorPaste()');
-      } else {
-        var selRes = await appBridge.evalPremiere('dowstreamVaultSelectTargetsForApply(' + JSON.stringify(JSON.stringify({ dropAsAL: Boolean(dropAsAL), clearExistingLumetri: !dropAsAL })) + ')');
-        if (selRes && selRes.ok) {
-          await sleepMs(160);
-          if (dropAsAL) {
-            var pAl = await clipboardBridge.focusAndPaste();
-            await sleepMs(120);
-            var finAl = await appBridge.evalPremiere('dowstreamVaultFinishDropAL()');
-            if (pAl && pAl.ok && finAl && finAl.dropped) {
-              appBridge.showToast('Đã thả Adjustment Layer màu Ô ' + (idx + 1) + ' lên trên!', 'success');
-              return;
-            }
-            bridgeErr = (pAl && pAl.error) || 'Không thả được Adjustment Layer (hãy bấm "🔧 Test Quyền Paste").';
-          } else {
-            var paRes = await clipboardBridge.focusAndPasteAttributes();
-            await sleepMs(120);
-            var finRes = await appBridge.evalPremiere('dowstreamFinishColorPaste()');
-            if (paRes && paRes.ok && finRes && finRes.ok && finRes.verifiedCount > 0) {
-              appBridge.showToast('Đã áp 100% màu (Curves, Wheels, LUT) Ô ' + (idx + 1) + ' cho ' + finRes.verifiedCount + ' clip!', 'success');
-              return;
-            }
-            bridgeErr = (paRes && paRes.error) || 'Paste Attributes chưa dán được Lumetri (hãy bấm "🔧 Test Quyền Paste" để kiểm tra quyền Accessibility).';
-          }
+    var updated = [];
+    var seen = {};
+    items.forEach(function (it) {
+      seen[it.nodeId] = true;
+      var ex = byNodeId[it.nodeId];
+      if (ex) {
+        ex.binName = it.name;
+        ex.usageCount = Number(it.usageCount) || 0;
+        if (isFinite(Number(it.colorLabel))) ex.labelColorIndex = Number(it.colorLabel);
+        updated.push(ex);
+      } else if (/^Look_/i.test(it.name || '') || Number(it.usageCount) > 0) {
+        updated.push({
+          id: 'look_' + Date.now() + '_' + Math.random().toString(36).slice(2, 5),
+          nodeId: it.nodeId,
+          binName: it.name,
+          displayName: String(it.name || '').replace(/^Look_/i, '') || it.name,
+          labelColorIndex: Number(it.colorLabel) || 4,
+          thumbPath: '',
+          usageCount: Number(it.usageCount) || 0
+        });
+      }
+    });
+
+    // Keep any existing look cards from other projects only if silent wasn't removing them;
+    // wait: showing looks in current project first keeps Gallery accurate for the active project!
+    if (updated.length > 0 || items.length > 0) {
+      (tkState.lookGallery || []).forEach(function (oldLk) {
+        if (oldLk.nodeId && !seen[oldLk.nodeId] && Number(oldLk.usageCount) === 0) {
+          // Drop stale unlinked cards from another project
         }
-      }
+      });
+      tkState.lookGallery = updated;
+      persistLookGallery();
+      renderLookGallery();
     }
+    if (!silent) {
+      var freeCount = items.filter(function (it) { return !(/^Look_/i.test(it.name || '')) && Number(it.usageCount) === 0; }).length;
+      appBridge.showToast('🔄 Đã đồng bộ ' + updated.length + ' bối cảnh (còn ' + freeCount + ' AL trống trong Bin SwiftEdit Looks).', 'success');
+    }
+  }
 
-    if (dropAsAL) {
-      appBridge.showToast(bridgeErr || 'Chưa có mẫu Adjustment Layer trong Vault của Project này — hãy bấm Lưu lại 1 lần.', 'error');
+  async function jumpToUncoloredClip() {
+    if (!appBridge.isCEP) {
+      appBridge.showToast('[Giả lập] Đã nhảy tới clip chưa có màu!', 'info');
       return;
     }
-    var res = await callExtendScript('dowstreamApplyColorSlot', { values: slot.values, instances: slot.instances }, 'Áp Ô Màu ' + (idx + 1));
+    var res = await appBridge.evalPremiere('dowstreamJumpToNextUncoloredClip("{}")');
+    if (!res || !res.ok) {
+      appBridge.showToast((res && res.error) || 'Không quét được clip chưa màu.', 'error');
+      return;
+    }
+    if (!res.found) {
+      appBridge.showToast('✅ Tuyệt vời! 100% clip Video trên Timeline đã được phủ màu!', 'success');
+      return;
+    }
+    appBridge.showToast(
+      '⏭️ Clip chưa màu: [' + res.track + '] ' + res.clipName + ' @ ' + res.startSec + 's (còn ' + res.remaining + ' clip)',
+      'info'
+    );
+  }
+
+  async function addLutPreset() {
+    var pickedPath = '';
+    if (appBridge.hasNode && appBridge.pickFileOrFolder) {
+      pickedPath = await new Promise(function (resolve) {
+        appBridge.pickFileOrFolder({ mode: 'file', prompt: 'Chọn file LUT màu (.cube)' }, function (p) { resolve(p || ''); });
+      });
+    } else {
+      var r = await appBridge.apiCall('/api/browse-file', {});
+      pickedPath = (r && r.filePath) || '';
+    }
+    if (!pickedPath) return;
+    if (!/\.cube$/i.test(pickedPath)) {
+      appBridge.showToast('Hãy chọn đúng file LUT định dạng .cube!', 'error');
+      return;
+    }
+    var baseName = pickedPath.split(/[\\\/]/).pop().replace(/\.cube$/i, '');
+    var thumb = await capturePlayheadThumbnail('lut');
+    tkState.lutPresets.unshift({
+      id: 'lut_' + Date.now() + '_' + Math.random().toString(36).slice(2, 5),
+      name: baseName,
+      filePath: pickedPath,
+      thumbPath: thumb
+    });
+    persistLutPresets();
+    renderLutPresets();
+    appBridge.showToast('🎞️ Đã thêm LUT "' + baseName + '" vào thư viện!', 'success');
+  }
+
+  async function applyLutPreset(lutId) {
+    var lut = (tkState.lutPresets || []).find(function (x) { return x.id === lutId; });
+    if (!lut) return;
+    var intensityStr = $('lutIntensityInput') ? $('lutIntensityInput').value : '100';
+    var intensity = isFinite(Number(intensityStr)) ? Number(intensityStr) : 100;
+    var slot = $('lutSlotSelect') ? $('lutSlotSelect').value : 'creative';
+
+    var res = await callExtendScript(
+      'dowstreamApplyLutToSelection',
+      { lutPath: lut.filePath, intensity: intensity, slot: slot },
+      'Áp LUT ' + lut.name + ' (' + intensity + '%)'
+    );
     if (res.ok && !res.simulated) {
-      if (bridgeErr) {
-        appBridge.showToast('Đã áp màu Basic Ô ' + (idx + 1) + ' (' + bridgeErr + ')', 'error');
-      } else {
-        appBridge.showToast('Đã áp màu Ô ' + (idx + 1) + ' cho ' + res.applied + ' clip.', 'success');
-      }
+      appBridge.showToast('🎞️ Đã gắn LUT "' + lut.name + '" (' + intensity + '%) cho ' + res.applied + ' clip!', 'success');
     }
   }
 
@@ -1419,6 +1750,8 @@
       if (target === 'syncColor') {
         return runSourceColorSync(false);
       }
+      if (target === 'createLookFromSelection') return createNewLookCard();
+      if (target === 'jumpUncoloredClip') return jumpToUncoloredClip();
       if (target === 'grid2x2') return runGrid(2, 2);
       if (target === 'fillFrame') {
         var rFill = await callExtendScript('dowstreamFillFrameNow', { autoOnly: false }, 'Fill Frame đầy khung');
@@ -1599,6 +1932,7 @@
       btn.classList.add('active');
       $('subtab-' + sub).classList.add('active');
       if (sub === 'hotkeys') loadInstalledPremiereEffectsOnce();
+      if (sub === 'color') scanLooksFromProjectBin(true);
     });
 
     // Zoom
@@ -1819,48 +2153,45 @@
         }
       });
     }
-    $('colorSlotsBox').addEventListener('click', function (e) {
-      var saveBtn = e.target.closest('.slot-save-btn');
-      if (saveBtn) return saveColorSlot(Number(saveBtn.getAttribute('data-slot')));
-      var applyBtn = e.target.closest('.slot-apply-btn');
-      if (applyBtn) return applyColorSlot(Number(applyBtn.getAttribute('data-slot')), false);
-      var alBtn = e.target.closest('.slot-al-btn');
-      if (alBtn) return applyColorSlot(Number(alBtn.getAttribute('data-slot')), true);
-      var clearBtn = e.target.closest('.slot-clear-btn');
-      if (clearBtn) {
-        var clrIdx = Number(clearBtn.getAttribute('data-slot'));
-        var keptLabel = tkState.colorSlots[clrIdx] && tkState.colorSlots[clrIdx].customLabel;
-        tkState.colorSlots[clrIdx] = keptLabel ? { customLabel: keptLabel } : null;
-        persistColorSlots();
-        renderColorSlots();
-        appBridge.showToast('↺ Đã xóa trống Ô ' + (clrIdx + 1) + '!', 'info');
-        return;
-      }
-      var delBtn = e.target.closest('.slot-del-btn');
-      if (delBtn) {
-        var delIdx = Number(delBtn.getAttribute('data-slot'));
-        tkState.colorSlots.splice(delIdx, 1);
-        persistColorSlots();
-        renderColorSlots();
-      }
-    });
-    if ($('clearAllColorSlotsBtn')) {
-      $('clearAllColorSlotsBtn').addEventListener('click', function () {
-        for (var i = 0; i < tkState.colorSlots.length; i++) {
-          var lbl = tkState.colorSlots[i] && tkState.colorSlots[i].customLabel;
-          tkState.colorSlots[i] = lbl ? { customLabel: lbl } : null;
+    if ($('createLookBtn')) {
+      $('createLookBtn').addEventListener('click', createNewLookCard);
+    }
+    if ($('scanLooksBinBtn')) {
+      $('scanLooksBinBtn').addEventListener('click', function () { scanLooksFromProjectBin(false); });
+    }
+    if ($('jumpUncoloredClipBtn')) {
+      $('jumpUncoloredClipBtn').addEventListener('click', jumpToUncoloredClip);
+    }
+    if ($('lookSearchInput')) {
+      $('lookSearchInput').addEventListener('input', renderLookGallery);
+    }
+    if ($('browseLookAlTemplateBtn')) {
+      $('browseLookAlTemplateBtn').addEventListener('click', async function () {
+        var picked = '';
+        if (appBridge.hasNode && appBridge.pickFileOrFolder) {
+          picked = await new Promise(function (resolve) {
+            appBridge.pickFileOrFolder({ mode: 'file', prompt: 'Chọn file .prproj chứa 1 Adjustment Layer mẫu' }, function (p) { resolve(p || ''); });
+          });
+        } else {
+          var r = await appBridge.apiCall('/api/browse-file', {});
+          picked = (r && r.filePath) || '';
         }
-        persistColorSlots();
-        renderColorSlots();
-        appBridge.showToast('↺ Đã xóa trống toàn bộ các ô nhớ màu!', 'info');
+        if (picked) {
+          tkState.lookAlTemplatePath = picked;
+          if ($('lookAlTemplateInput')) $('lookAlTemplateInput').value = picked;
+          try { localStorage.setItem(LOOK_AL_TPL_KEY, picked); } catch (_) {}
+          appBridge.showToast('✅ Đã lưu file .prproj mẫu để tự sinh Adjustment Layer mới!', 'success');
+        }
       });
     }
-    if ($('addColorSlotBtn')) {
-      $('addColorSlotBtn').addEventListener('click', function () {
-        tkState.colorSlots.push(null);
-        persistColorSlots();
-        renderColorSlots();
+    if ($('lookAlTemplateInput')) {
+      $('lookAlTemplateInput').addEventListener('change', function () {
+        tkState.lookAlTemplatePath = $('lookAlTemplateInput').value.trim();
+        try { localStorage.setItem(LOOK_AL_TPL_KEY, tkState.lookAlTemplatePath); } catch (_) {}
       });
+    }
+    if ($('addLutPresetBtn')) {
+      $('addLutPresetBtn').addEventListener('click', addLutPreset);
     }
 
     // Beat & Auto-Ducking
@@ -4536,7 +4867,7 @@
       if ($('maskTemplateInput')) $('maskTemplateInput').value = tkState.maskTemplatePath;
       if ($('mogrtPathInput')) $('mogrtPathInput').value = localStorage.getItem(MOGRT_TPL_KEY) || '';
     } catch (_) {}
-    try { loadColorSlots(); } catch (e) { console.error(e); }
+    try { loadLookGalleryAndLuts(); } catch (e) { console.error(e); }
     try { refreshHotkeysList(); } catch (e) { console.error(e); }
     try { bindToolkitEvents(); } catch (e) { console.error(e); }
     try { initEaseFlowUI(); } catch (e) { console.error(e); }

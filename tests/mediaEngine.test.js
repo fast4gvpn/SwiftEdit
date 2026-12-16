@@ -1638,6 +1638,269 @@ test('v2.3.0 P1/P2 audit fixes: path reservation, cancel tokens, HTTP downloader
   assert.equal(/innerHTML\s*=[^\n]*(\+\s*m\.name|\+\s*it\.name|\+\s*res\.itemName)/.test(tkSrc), false);
 });
 
+test('v2.4.0 Auto-Nest false-positive fix & Source-AL Look Gallery + LUT .cube', () => {
+  const vm = require('node:vm');
+  const hostCode = fs.readFileSync(path.join(EXTENSION_ROOT, 'jsx', 'host.jsx'), 'utf8');
+  const ctx = {
+    $: { global: {} },
+    JSON: JSON, Math: Math, RegExp: RegExp, String: String, Number: Number, Boolean: Boolean,
+    Date: Date, Error: Error,
+    ProjectItemType: { BIN: 2, CLIP: 1 },
+    Time: function () { this.seconds = 0; this.ticks = '0'; },
+    app: {}
+  };
+  vm.runInNewContext(hostCode, ctx);
+
+  // 1. Normal 100% clip with default Premiere Time Remapping stopwatch ON + getValue()=0/false + 1-frame rounding MUST NOT trigger Nest
+  const normalPremiereClip = {
+    name: 'L7445.MP4',
+    start: { seconds: 46.0 },
+    end: { seconds: 48.04 }, // 0.04s (1 frame) rounding
+    inPoint: { seconds: 10.0 },
+    outPoint: { seconds: 12.0 },
+    getSpeed: () => 1,
+    components: {
+      numItems: 1,
+      0: {
+        matchName: 'AE.ADBE TimeRemapping',
+        displayName: 'Time Remapping',
+        properties: {
+          numItems: 1,
+          0: {
+            displayName: 'Speed',
+            isTimeVarying: () => true, // Premiere enables this by default on normal clips!
+            getKeys: () => [{ seconds: 10.0 }], // 1 keyframe is not a speed ramp
+            getValue: () => false, // Premiere returns 0/false/null on non-scalar TimeRemapping
+            getValueAtTime: () => 0
+          }
+        }
+      }
+    }
+  };
+  assert.equal(ctx._etHasTimeRemapping(normalPremiereClip), false, 'Normal 100% clip with default TimeRemap stopwatch must NOT trigger Auto-Nest');
+
+  // Real Speed Ramp with >=2 keyframes MUST trigger Nest
+  const realSpeedRampClip = {
+    name: 'Ramp.MP4',
+    start: { seconds: 0 },
+    end: { seconds: 3 },
+    inPoint: { seconds: 0 },
+    outPoint: { seconds: 3 },
+    getSpeed: () => 1,
+    components: {
+      numItems: 1,
+      0: {
+        matchName: 'AE.ADBE TimeRemapping',
+        displayName: 'Time Remapping',
+        properties: {
+          numItems: 1,
+          0: { displayName: 'Speed', isTimeVarying: () => true, getKeys: () => [{ seconds: 0.5 }, { seconds: 2.0 }] }
+        }
+      }
+    }
+  };
+  assert.equal(ctx._etHasTimeRemapping(realSpeedRampClip), true, 'Real Speed Ramp with 2+ keys must trigger Auto-Nest');
+
+  // 2. Source-AL Look Gallery: create Look, place below Overlay on V3 (so lands on V2), apply & swap, jump uncolored
+  let al1Label = 0;
+  const al1Item = {
+    name: 'Adjustment Layer',
+    nodeId: 'al-node-1',
+    type: 1,
+    isSequence: () => false,
+    setColorLabel: (c) => { al1Label = c; },
+    getColorLabel: () => al1Label
+  };
+  const al2Item = {
+    name: 'Adjustment Layer',
+    nodeId: 'al-node-2',
+    type: 1,
+    isSequence: () => false,
+    setColorLabel: () => {},
+    getColorLabel: () => 3
+  };
+  const looksBin = {
+    name: 'SwiftEdit Looks',
+    type: 2,
+    children: { numItems: 2, 0: al1Item, 1: al2Item }
+  };
+
+  const makeClip = (name, start, end, opts) => Object.assign({
+    name,
+    start: { seconds: start, ticks: String(start * 1000) },
+    end: { seconds: end, ticks: String(end * 1000) },
+    inPoint: { seconds: 0 },
+    outPoint: { seconds: end - start },
+    isSelected: () => false,
+    setSelected: function (v) { this._sel = Boolean(v); },
+    isAdjustmentLayer: () => false,
+    projectItem: { nodeId: 'src-' + name, name, getMediaPath: () => '/tmp/' + name, isSequence: () => false },
+    components: { numItems: 0 },
+    _sel: false
+  }, opts || {});
+
+  const clipA = makeClip('L7701.MP4', 0, 4, { isSelected: () => true });
+  const clipB = makeClip('L7702.MP4', 4, 8);
+  const clipC = makeClip('L7703.MP4', 12, 16);
+  const filmBurnOverlay = makeClip('FilmBurn.mov', 0, 10, {
+    components: {
+      numItems: 1,
+      0: {
+        matchName: 'AE.ADBE Opacity',
+        displayName: 'Opacity',
+        properties: { numItems: 1, 0: { displayName: 'Blend Mode', getValue: () => 9 } } // Screen blend
+      }
+    }
+  });
+
+  const v1Clips = [clipA, clipB, clipC];
+  const v2Clips = [];
+  const v3Clips = [filmBurnOverlay];
+
+  const makeVTrack = (arr) => ({
+    isLocked: () => false,
+    clips: {
+      get numItems() { return arr.length; },
+      0: arr[0], 1: arr[1], 2: arr[2], 3: arr[3]
+    },
+    overwriteClip: (item, ticks) => {
+      const startSec = Number(ticks) / 1000 || 0;
+      const newAl = {
+        name: item.name,
+        start: { seconds: startSec, ticks: String(ticks) },
+        end: { seconds: startSec + 5, ticks: String((startSec + 5) * 1000) },
+        inPoint: { seconds: 0 },
+        outPoint: { seconds: 5 },
+        isAdjustmentLayer: () => true,
+        isSelected: () => false,
+        setSelected: () => {},
+        projectItem: item,
+        components: { numItems: 0 },
+        remove: function () {
+          const i = arr.indexOf(this);
+          if (i >= 0) {
+            arr.splice(i, 1);
+            for (let k = 0; k < 5; k++) trackObj.clips[k] = arr[k];
+          }
+        }
+      };
+      arr.push(newAl);
+      for (let k = 0; k < arr.length; k++) trackObj.clips[k] = arr[k];
+    }
+  });
+
+  let trackObj;
+  const vt1 = (trackObj = makeVTrack(v1Clips));
+  const vt2 = makeVTrack(v2Clips);
+  // fix closure reference for vt2 remove()
+  vt2.overwriteClip = (item, ticks) => {
+    const startSec = Number(ticks) / 1000 || 0;
+    const newAl = {
+      name: item.name,
+      start: { seconds: startSec, ticks: String(ticks) },
+      end: { seconds: startSec + 5, ticks: String((startSec + 5) * 1000) },
+      inPoint: { seconds: 0 },
+      outPoint: { seconds: 5 },
+      isAdjustmentLayer: () => true,
+      isSelected: () => false,
+      setSelected: () => {},
+      projectItem: item,
+      components: { numItems: 0 },
+      remove: function () {
+        const i = v2Clips.indexOf(this);
+        if (i >= 0) {
+          v2Clips.splice(i, 1);
+          for (let k = 0; k < 5; k++) vt2.clips[k] = v2Clips[k];
+        }
+      }
+    };
+    v2Clips.push(newAl);
+    for (let k = 0; k < v2Clips.length; k++) vt2.clips[k] = v2Clips[k];
+  };
+  const vt3 = makeVTrack(v3Clips);
+
+  let phSec = 0;
+  const seq = {
+    getPlayerPosition: () => ({ seconds: phSec }),
+    setPlayerPosition: (ticks) => { phSec = Number(ticks) / 1000 || 0; },
+    videoTracks: { numTracks: 3, 0: vt1, 1: vt2, 2: vt3 },
+    audioTracks: { numTracks: 0 }
+  };
+
+  // Override _etMakeTime ticks scale in mock so ticks === seconds*1000 for clean roundtrip
+  ctx._etMakeTime = (sec) => ({ seconds: sec, ticks: String(Math.round(sec * 1000)) });
+
+  ctx.app = {
+    project: {
+      activeSequence: seq,
+      rootItem: { children: { numItems: 1, 0: looksBin } }
+    }
+  };
+
+  const cRes = JSON.parse(ctx.dowstreamCreateLookFromSelection(JSON.stringify({
+    name: 'CongHoa',
+    labelColorIndex: 5,
+    usedNodeIds: []
+  })));
+  assert.equal(cRes.ok, true);
+  assert.equal(cRes.nodeId, 'al-node-1');
+  assert.equal(al1Item.name, 'Look_CongHoa');
+  assert.equal(al1Label, 5);
+  assert.deepEqual(cRes.tracks, ['V2'], 'Must place Look AL on V2 (strictly below FilmBurn overlay on V3!)');
+  assert.equal(v2Clips.length, 1);
+  assert.equal(v2Clips[0].end.seconds, 4);
+
+  // Jump to next uncolored clip: clipA [0..4] is covered by V2 AL, so must jump to clipB [4..8]!
+  phSec = 0;
+  const jump1 = JSON.parse(ctx.dowstreamJumpToNextUncoloredClip('{}'));
+  assert.equal(jump1.ok, true);
+  assert.equal(jump1.found, true);
+  assert.equal(jump1.clipName, 'L7702.MP4');
+  assert.equal(jump1.remaining, 2);
+
+  // Select clipA & clipB (adjacent) and apply Look 2 -> merges into 1 clean AL [0..8] replacing Look 1!
+  clipA.isSelected = () => true;
+  clipB.isSelected = () => true;
+  const appRes = JSON.parse(ctx.dowstreamApplyLookToSelection(JSON.stringify({
+    nodeId: 'al-node-2',
+    mergeAdjacent: true,
+    knownLookNodeIds: ['al-node-1', 'al-node-2']
+  })));
+  assert.equal(appRes.ok, true);
+  assert.equal(appRes.appliedCount, 1);
+  assert.equal(v2Clips.length, 1, 'Old Look AL on [0..4] must be replaced, not double-stacked');
+  assert.equal(v2Clips[0].projectItem.nodeId, 'al-node-2');
+  assert.equal(v2Clips[0].end.seconds, 8);
+
+  // 3. Apply LUT .cube sets Look & Intensity on Lumetri Color
+  let setLutVal = '';
+  let setIntVal = 0;
+  clipC.isSelected = () => true;
+  clipA.isSelected = () => false;
+  clipB.isSelected = () => false;
+  clipC.components = {
+    numItems: 1,
+    0: {
+      matchName: 'AE.ADBE Lumetri',
+      displayName: 'Lumetri Color',
+      properties: {
+        numItems: 2,
+        0: { displayName: 'Look', setValue: (v) => { setLutVal = v; } },
+        1: { displayName: 'Intensity', setValue: (v) => { setIntVal = v; } }
+      }
+    }
+  };
+  const lutRes = JSON.parse(ctx.dowstreamApplyLutToSelection(JSON.stringify({
+    lutPath: '/tmp/Wedding_Warm.cube',
+    intensity: 75,
+    slot: 'creative'
+  })));
+  assert.equal(lutRes.ok, true);
+  assert.equal(setLutVal, '/tmp/Wedding_Warm.cube');
+  assert.equal(setIntVal, 75);
+});
+
+
 
 
 

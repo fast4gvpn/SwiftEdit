@@ -498,36 +498,92 @@
           </div>
         </div>
 
-        <!-- SUBTAB 2: COLOR SYNC -->
+        <!-- SUBTAB 2: COLOR GALLERY & LUT -->
         <div class="toolkit-pane" id="subtab-color">
           <div class="toolkit-grid">
+            <!-- Card 1: Visual Look Gallery (Source Adjustment Layer • 100% Curves & Live Sync) -->
             <div class="tool-card">
-              <div class="tool-card-title">🎨 Đồng Bộ Màu Theo File Gốc (Clip, Nest &amp; Adjustment Layer)</div>
-              <p class="hint-text" style="margin:0">Chọn 1 clip gốc, Nest clip, hoặc 1 miếng Adjustment Layer đã chỉnh màu (kể cả có Curves, Wheels, LUT; tự bỏ qua Meme/Film Burn đè ở dưới), bấm để đồng bộ toàn bộ mảnh cùng nguồn.</p>
+              <div class="jobs-queue-header" style="margin-bottom:6px">
+                <div class="tool-card-title" style="margin:0">🎨 Gallery Bối Cảnh (Source AL • 100% Curves)</div>
+                <div class="recent-actions">
+                  <button class="mini-btn" id="scanLooksBinBtn" type="button" title="Đồng bộ danh sách Adjustment Layer đang có trong Bin SwiftEdit Looks">🔄 Quét Bin</button>
+                  <button class="primary-btn small" id="createLookBtn" type="button" title="Tạo 1 bối cảnh màu mới bằng Adjustment Layer riêng, chụp ảnh Thumbnail tại Playhead và thả lên clip đang chọn">+ Lưu Bối Cảnh</button>
+                </div>
+              </div>
+
+              <div class="tool-row">
+                <input type="text" id="lookNameInput" class="text-input small flex-1" placeholder="Tên bối cảnh mới (VD: Cổng hoa, Sân khấu... để trống tự đánh số)" />
+                <button class="secondary-btn small" id="jumpUncoloredClipBtn" type="button" title="Nhảy Playhead tới clip tiếp theo chưa có Adjustment Layer / Lumetri">⏭️ Clip Chưa Màu</button>
+              </div>
+
+              <div class="tool-row">
+                <input type="text" id="lookSearchInput" class="text-input small flex-1" placeholder="🔍 Lọc nhanh bối cảnh đã lưu..." />
+              </div>
+
+              <div class="tool-row" style="gap:10px;flex-wrap:wrap">
+                <label class="checkbox-row" style="margin:0">
+                  <input type="checkbox" id="lookIncludeSameSourceCheck" />
+                  <span>Kèm mọi mảnh cùng file quay (kể cả Nest)</span>
+                </label>
+                <label class="checkbox-row" style="margin:0">
+                  <input type="checkbox" id="lookMergeAdjacentCheck" checked />
+                  <span>Gộp liền các clip sát nhau</span>
+                </label>
+              </div>
+
+              <div class="tool-row">
+                <input type="text" id="lookAlTemplateInput" class="text-input small flex-1" placeholder="Tùy chọn: File .prproj chứa 1 Adjustment Layer mẫu để tự sinh vô hạn" />
+                <button class="secondary-btn small" id="browseLookAlTemplateBtn" type="button">Chọn</button>
+              </div>
+
+              <div class="look-gallery-grid" id="lookGalleryGrid"></div>
+
+              <details class="ease-help-box" style="margin-top:4px">
+                <summary>💡 Cách dùng chuẩn 100% Curves &amp; Live Sync (không mất Curves, không lỗi 2 màn hình)</summary>
+                <div class="ease-help-body">
+                  <div><strong>• Bước 1:</strong> Chọn clip ở bối cảnh mới → bấm <strong>+ Lưu Bối Cảnh</strong> → chỉnh màu (Basic, RGB Curves, Hue vs Sat, Wheels...) ở tab <strong>Source • Look_...</strong> trong Effect Controls.</div>
+                  <div><strong>• Bước 2:</strong> Sang các suộc khác cùng ánh sáng → bấm vào <strong>ảnh Thumbnail</strong> hoặc nút <strong>Áp</strong> → thả ngay AL đó khít clip (tự né Meme/Film Burn). Sửa 1 lần ở tab <strong>Source</strong> là mọi cảnh dùng ô đó tự đổi màu theo!</div>
+                  <div><strong>• Mẹo tạo nhanh 20–30 AL trống:</strong> Nếu chưa có file <code>.prproj</code> mẫu, chỉ cần vào Bin <code>SwiftEdit Looks</code> chọn 1 Adjustment Layer rồi bấm <code>Cmd+D</code> (Win: <code>Ctrl+D</code>) vài lần.</div>
+                </div>
+              </details>
+            </div>
+
+            <!-- Card 2: Cross-Project LUT .cube Library -->
+            <div class="tool-card">
+              <div class="jobs-queue-header" style="margin-bottom:6px">
+                <div class="tool-card-title" style="margin:0">🎞️ Thư Viện LUT .cube (Dùng Mọi Project)</div>
+                <div class="recent-actions">
+                  <button class="secondary-btn small" id="addLutPresetBtn" type="button">+ Thêm .cube</button>
+                </div>
+              </div>
+              <div class="tool-row">
+                <label class="mini-field"><span>Cường độ %</span><input type="number" id="lutIntensityInput" class="text-input small w-70" value="100" min="0" max="200" step="5" /></label>
+                <select id="lutSlotSelect" class="text-input small flex-1">
+                  <option value="creative">Gắn vào: Creative → Look (chỉnh được %)</option>
+                  <option value="input">Gắn vào: Basic → Input LUT</option>
+                </select>
+              </div>
+              <div class="slots-grid" id="lutPresetsBox"></div>
+              <p class="hint-text" style="margin:0">Xuất màu đẹp thành <code>.cube</code> từ menu <code>≡ → Export .cube</code> trong Lumetri để dùng lại cho mọi Project sau (Mac &amp; Windows).</p>
+            </div>
+
+            <!-- Card 3: Quick Source Utilities -->
+            <div class="tool-card">
+              <div class="tool-card-title">⚡ Tiện Ích Màu Nhanh &amp; Đồng Bộ Theo File</div>
+              <p class="hint-text" style="margin:0">Hỗ trợ bôi chọn siêu tốc mọi mảnh cùng file quay (kể cả Nest, bỏ qua Meme/Film Burn) để bạn tự <code>Opt+Cmd+V</code> hoặc tô Label quản lý suộc.</p>
               <label class="checkbox-row">
                 <input type="checkbox" id="syncFromPlayheadCheck" />
                 <span>Chỉ đồng bộ các mảnh từ vị trí Playhead về cuối</span>
               </label>
               <div class="action-row" style="flex-wrap:wrap">
-                <button class="accent-btn small flex-1" id="syncColorSourceBtn" type="button">Đồng Bộ Mọi Mảnh Cùng Source</button>
-                <button class="secondary-btn small" id="selectSameSourceBtn" type="button" title="Bôi chọn tất cả mảnh cùng nguồn (kể cả Nest / Adjustment Layer) để bạn tự kiểm tra hoặc Paste tay">🎯 Chỉ Chọn Cùng Source</button>
+                <button class="accent-btn small flex-1" id="selectSameSourceBtn" type="button" title="Bôi chọn tất cả mảnh cùng nguồn (kể cả Nest / Adjustment Layer) để áp màu hoặc Paste Attributes">🎯 Chỉ Chọn Cùng Source</button>
+                <button class="secondary-btn small" id="syncColorSourceBtn" type="button" title="Thử tự động đồng bộ Lumetri sang các mảnh cùng file nguồn">Đồng Bộ Cùng Source</button>
               </div>
               <div class="action-row" style="flex-wrap:wrap">
                 <button class="secondary-btn small flex-1" id="autoLabelSourceBtn" type="button">🏷️ Tô Label Theo Source</button>
                 <button class="secondary-btn small" id="resetClipColorBtn" type="button" title="Xóa / Reset toàn bộ Lumetri Color trên clip đang chọn về gốc">🧹 Reset Màu</button>
-                <button class="secondary-btn small" id="checkColorBridgeBtn" type="button" title="Kiểm tra quyền Accessibility / kết nối Copy-Paste Attributes với Premiere">🔧 Test Quyền Paste</button>
+                <button class="secondary-btn small" id="checkColorBridgeBtn" type="button" title="Kiểm tra quyền Accessibility / kết nối Copy-Paste Attributes với Premiere">🔧 Test Paste</button>
               </div>
-            </div>
-
-            <div class="tool-card">
-              <div class="jobs-queue-header" style="margin-bottom:6px">
-                <div class="tool-card-title" style="margin:0">💾 Ô Nhớ Màu Nhanh (Basic, Curves, Wheels...)</div>
-                <div class="recent-actions">
-                  <button class="mini-btn" id="clearAllColorSlotsBtn" type="button" title="Xóa trống toàn bộ dữ liệu các ô màu">↺ Xóa trống hết</button>
-                  <button class="secondary-btn small" id="addColorSlotBtn" type="button">+ Thêm Ô</button>
-                </div>
-              </div>
-              <div class="slots-grid" id="colorSlotsBox"></div>
             </div>
           </div>
         </div>
@@ -1025,6 +1081,8 @@
                   <option value="tool:zoomIn">🔍 Zoom In mượt (theo cấu hình hiện tại)</option>
                   <option value="tool:zoomOut">🔎 Zoom Out mượt</option>
                   <option value="tool:syncColor">🎨 Đồng bộ màu mọi mảnh cùng Source</option>
+                  <option value="tool:createLookFromSelection">🎨 Tạo Bối Cảnh Màu Mới (Source AL)</option>
+                  <option value="tool:jumpUncoloredClip">⏭️ Nhảy tới Clip chưa có màu</option>
                   <option value="tool:grid2x2">⊞ Chia khung 2x2 cân đều</option>
                   <option value="tool:fillFrame">🖼️ Fill Frame đầy khung (Clip đang chọn)</option>
                   <option value="tool:verticalBlur">🌫️ Blur nền 2 bên (video dọc)</option>

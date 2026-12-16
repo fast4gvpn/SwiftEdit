@@ -1,6 +1,6 @@
 {
   "name": "dowstream",
-  "version": "2.3.0",
+  "version": "2.4.0",
   "description": "SwiftEdit + DowStream Premiere Pro CEP Extension & Installer",
   "scripts": {
     "test": "node --test tests/mediaEngine.test.js",

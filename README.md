@@ -42,12 +42,12 @@
 Tải bộ cài mới nhất tại mục **[Releases](https://github.com/fast4gvpn/SwiftEdit/releases)**:
 
 ### 🍎 macOS (Apple Silicon / Intel)
-1. Tải `SwiftEdit-2.3.0-Mac-Installer.dmg` (hoặc `Install SwiftEdit.pkg`).
+1. Tải `SwiftEdit-2.4.0-Mac-Installer.dmg` (hoặc `Install SwiftEdit.pkg`).
 2. Mở và chạy **`Install SwiftEdit.pkg`** (nhập mật khẩu máy để cài vào `/Library/Application Support/Adobe/CEP/extensions/` và tự bật `PlayerDebugMode`).
 3. Khởi động lại **Adobe Premiere Pro** → vào menu **Window → Extensions → SwiftEdit**.
 
 ### 🪟 Windows (Windows 10 / 11 64-bit)
-1. Tải `SwiftEdit-2.3.0-Win-Installer.zip` và giải nén toàn bộ thư mục.
+1. Tải `SwiftEdit-2.4.0-Win-Installer.zip` và giải nén toàn bộ thư mục.
 2. Nhấp đúp file **`Install-SwiftEdit.bat`** (tự cài extension vào `%APPDATA%\Adobe\CEP\extensions\`, bật `PlayerDebugMode` Registry, biên dịch `dowstream-hotkey.exe` và tải sẵn `yt-dlp.exe` + `ffmpeg.exe`).
 3. Khởi động lại **Adobe Premiere Pro** → vào menu **Window → Extensions → SwiftEdit**.
 

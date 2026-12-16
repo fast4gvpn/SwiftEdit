@@ -1939,3 +1939,141 @@ html, body {
   color: #fff;
 }
 
+/* Visual Look Gallery (Source Adjustment Layer Stills) */
+.look-gallery-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(152px, 1fr));
+  gap: 8px;
+  max-height: 360px;
+  overflow-y: auto;
+  padding: 2px;
+}
+
+.look-card {
+  display: flex;
+  flex-direction: column;
+  border-radius: 8px;
+  background: var(--bg-base);
+  border: 1px solid var(--border-subtle);
+  overflow: hidden;
+  transition: border-color 0.15s ease, transform 0.12s ease;
+}
+
+.look-card:hover {
+  border-color: var(--accent-blue);
+}
+
+.look-thumb-wrap {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  background: #14171f;
+  cursor: pointer;
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.look-thumb-wrap img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.look-thumb-empty {
+  font-size: 11px;
+  color: var(--text-muted);
+  text-align: center;
+  padding: 6px;
+}
+
+.look-label-strip {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 3px;
+}
+
+.look-usage-badge {
+  position: absolute;
+  bottom: 4px;
+  right: 4px;
+  font-size: 10px;
+  font-weight: 700;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: rgba(0, 0, 0, 0.72);
+  color: #e2e8f0;
+}
+
+.look-apply-overlay {
+  position: absolute;
+  inset: 0;
+  background: rgba(37, 99, 235, 0.35);
+  color: #fff;
+  font-size: 11px;
+  font-weight: 700;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  opacity: 0;
+  transition: opacity 0.14s ease;
+}
+
+.look-thumb-wrap:hover .look-apply-overlay {
+  opacity: 1;
+}
+
+.look-card-body {
+  padding: 5px 6px 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.look-card-name {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+
+.look-card-actions {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+}
+
+.look-card-actions .mini-btn {
+  padding: 2px 5px;
+  font-size: 10.5px;
+}
+
+.look-card-actions .look-apply-btn {
+  flex: 1;
+  background: rgba(34, 197, 94, 0.18);
+  border-color: rgba(74, 222, 128, 0.45);
+  color: #86efac;
+  font-weight: 700;
+}
+
+.look-card-actions .look-apply-btn:hover {
+  background: rgba(34, 197, 94, 0.32);
+}
+
+.lut-thumb-mini {
+  width: 34px;
+  height: 20px;
+  border-radius: 3px;
+  object-fit: cover;
+  background: #14171f;
+  flex-shrink: 0;
+}
+
+
