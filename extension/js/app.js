@@ -428,26 +428,13 @@
 
   function buildFullHotkeyCaptureInterest() {
     var list = BASE_CEP_KEY_EVENTS.slice();
-    // F1..F12 (Windows DOM 112..123 + macOS Carbon virtual key codes)
+    // Keep list compact so macOS Adobe CEP never rejects registerKeyEventsInterest:
+    // F1..F12 (Windows DOM 112..123 + macOS Carbon 122,120,99,118,96,97,98,100,101,109,103,111)
     var fCodes = [112, 113, 114, 115, 116, 117, 118, 119, 120, 121, 122, 123, 96, 97, 98, 99, 100, 101, 103, 109, 111];
     for (var i = 0; i < fCodes.length; i++) {
-      var kc = fCodes[i];
-      list.push({ keyCode: kc });
-      list.push({ keyCode: kc, shiftKey: true });
-      list.push({ keyCode: kc, altKey: true });
-      list.push({ keyCode: kc, ctrlKey: true });
-      list.push({ keyCode: kc, metaKey: true });
-    }
-    // Numbers 0..9 (DOM 48..57 + Carbon 18..29) and Letters A..Z (DOM 65..90 + Carbon 0..46) with modifiers
-    for (var k = 0; k <= 90; k++) {
-      if ((k >= 0 && k <= 46) || (k >= 48 && k <= 57) || (k >= 65 && k <= 90)) {
-        list.push({ keyCode: k, altKey: true });
-        list.push({ keyCode: k, ctrlKey: true });
-        list.push({ keyCode: k, metaKey: true });
-        list.push({ keyCode: k, altKey: true, shiftKey: true });
-        list.push({ keyCode: k, ctrlKey: true, shiftKey: true });
-        list.push({ keyCode: k, metaKey: true, shiftKey: true });
-      }
+      list.push({ keyCode: fCodes[i] });
+      list.push({ keyCode: fCodes[i], shiftKey: true });
+      list.push({ keyCode: fCodes[i], altKey: true });
     }
     return list;
   }

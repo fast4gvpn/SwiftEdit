@@ -2392,54 +2392,111 @@
       }
     });
 
-    // Hotkey Capture & Registration
+    // Hotkey events are initialized in standalone initHotkeyBindingUI() so nothing can block them
+  }
+
+  function normalizeTypedHotkeyText(raw) {
+    var s = String(raw || '').trim();
+    if (!s) return '';
+    return s.split('+').map(function (part) {
+      var p = part.trim();
+      if (!p) return '';
+      if (/^(cmd|command|meta)$/i.test(p)) return 'Cmd';
+      if (/^(ctrl|control)$/i.test(p)) return 'Ctrl';
+      if (/^(alt|opt|option)$/i.test(p)) return 'Alt';
+      if (/^shift$/i.test(p)) return 'Shift';
+      if (/^space$/i.test(p)) return 'Space';
+      return p.toUpperCase();
+    }).filter(Boolean).join('+');
+  }
+
+  function initHotkeyBindingUI() {
     var hkInput = $('hotkeyCaptureInput');
+    var addBtn = $('addHotkeyBtn');
+    var chipsBox = $('hotkeyQuickChips');
+    if (!hkInput || !addBtn) return;
+
+    var setCaptured = function (combo) {
+      var norm = normalizeTypedHotkeyText(combo);
+      tkState.capturedCombo = norm;
+      hkInput.value = norm;
+      if (chipsBox) {
+        chipsBox.querySelectorAll('.hk-chip').forEach(function (c) {
+          c.style.borderColor = (c.getAttribute('data-combo') === norm) ? '#3b82f6' : '';
+          c.style.color = (c.getAttribute('data-combo') === norm) ? '#93c5fd' : '';
+        });
+      }
+      if (norm) checkComboConflict(norm);
+    };
+
     hkInput.addEventListener('focus', function () {
-      if (appBridge.setHotkeyCaptureMode) appBridge.setHotkeyCaptureMode(true);
-      hkInput.placeholder = 'Đang nghe phím... (nhấn F2, Alt+1...)';
+      if (appBridge && appBridge.setHotkeyCaptureMode) appBridge.setHotkeyCaptureMode(true);
+      hkInput.placeholder = 'Đang nghe phím... (nhấn F2, F3 hoặc chọn nút bên dưới)';
     });
     hkInput.addEventListener('blur', function () {
-      if (appBridge.setHotkeyCaptureMode) appBridge.setHotkeyCaptureMode(false);
-      hkInput.placeholder = 'Click vào đây rồi nhấn phím (VD: F2, Alt+1)...';
+      if (appBridge && appBridge.setHotkeyCaptureMode) appBridge.setHotkeyCaptureMode(false);
+      hkInput.placeholder = 'Nhấn phím hoặc gõ (VD: F2, F3, Alt+1)...';
     });
-    hkInput.addEventListener('keydown', function (e) {
-      e.preventDefault();
-      e.stopPropagation();
-      var combo = keyEventToCombo(e);
-      if (!combo) return;
-      tkState.capturedCombo = combo;
-      hkInput.value = combo;
-      checkComboConflict(combo);
+
+    // Capture-phase keydown so Premiere/app.js listeners never swallow F1-F12 / Alt / Ctrl combos
+    window.addEventListener('keydown', function (e) {
+      if (document.activeElement !== hkInput) return;
+      // Allow Backspace/Delete/typing if user wants to edit text manually
+      if (!e.metaKey && !e.ctrlKey && !e.altKey && (e.key === 'Backspace' || e.key === 'Delete')) {
+        setTimeout(function () {
+          tkState.capturedCombo = normalizeTypedHotkeyText(hkInput.value);
+        }, 0);
+        return;
+      }
+      // Intercept F-keys and any modifier combo (Alt/Ctrl/Cmd/Shift + key) immediately
+      var isFnKey = /^F\d{1,2}$/i.test(String(e.key || '')) || (e.keyCode >= 112 && e.keyCode <= 123);
+      if (isFnKey || e.metaKey || e.ctrlKey || e.altKey) {
+        e.preventDefault();
+        e.stopPropagation();
+        var combo = keyEventToCombo(e);
+        if (combo) setCaptured(combo);
+      }
+    }, true);
+
+    hkInput.addEventListener('input', function () {
+      var norm = normalizeTypedHotkeyText(hkInput.value);
+      tkState.capturedCombo = norm;
+      if (norm) checkComboConflict(norm);
     });
-    if ($('hotkeyQuickChips')) {
-      $('hotkeyQuickChips').addEventListener('click', function (e) {
+
+    if (chipsBox) {
+      chipsBox.addEventListener('click', function (e) {
         var chip = e.target.closest('.hk-chip');
         if (!chip) return;
         var combo = chip.getAttribute('data-combo');
-        if (!combo) return;
-        tkState.capturedCombo = combo;
-        hkInput.value = combo;
-        checkComboConflict(combo);
+        if (combo) setCaptured(combo);
       });
     }
 
-    $('addHotkeyBtn').addEventListener('click', async function () {
-      if (!tkState.capturedCombo) {
-        appBridge.showToast('Hãy click vào ô phím và nhấn phím muốn gán trước (VD: F2).', 'error');
+    addBtn.addEventListener('click', async function () {
+      var combo = tkState.capturedCombo || normalizeTypedHotkeyText(hkInput.value);
+      if (!combo) {
+        appBridge.showToast('Hãy nhấn phím, gõ tên phím (VD: F3) hoặc bấm nút Chọn nhanh bên dưới trước.', 'error');
         return;
       }
       var sel = $('hotkeyActionSelect');
-      var action = sel.value;
-      var label = sel.options[sel.selectedIndex].text;
-      var next = tkState.hotkeys.filter(function (x) { return x.combo !== tkState.capturedCombo; });
-      next.unshift({
-        id: 'hk_' + Date.now(),
-        combo: tkState.capturedCombo,
-        action: action,
-        label: label
-      });
-      await persistHotkeys(next);
-      appBridge.showToast('Đã gán phím [' + tkState.capturedCombo + '] → ' + label, 'success');
+      var action = sel ? sel.value : 'tool:smartStabilize';
+      var label = (sel && sel.options && sel.selectedIndex >= 0 && sel.options[sel.selectedIndex])
+        ? sel.options[sel.selectedIndex].text
+        : action;
+      try {
+        var next = tkState.hotkeys.filter(function (x) { return x.combo !== combo; });
+        next.unshift({
+          id: 'hk_' + Date.now(),
+          combo: combo,
+          action: action,
+          label: label
+        });
+        await persistHotkeys(next);
+        appBridge.showToast('✅ Đã gán phím [' + combo + '] → ' + label, 'success');
+      } catch (err) {
+        appBridge.showToast('❌ Lỗi lưu phím tắt: ' + (err && err.message ? err.message : String(err)), 'error');
+      }
     });
 
     // Also listen for bound hotkeys inside Simulator / focused panel
@@ -4314,6 +4371,7 @@
     try { initEaseFlowUI(); } catch (e) { console.error(e); }
     try { initAudioAiTab(); } catch (e) { console.error(e); }
     try { initHotkeyActionPicker(); } catch (e) { console.error(e); }
+    try { initHotkeyBindingUI(); } catch (e) { console.error(e); }
     try { initCollapsibleToolCards(); } catch (e) { console.error(e); }
     try { initToolkitMasonryColumns(); } catch (e) { console.error(e); }
     try { startNativeHotkeyDaemon(); } catch (e) { console.error(e); }

@@ -1259,7 +1259,8 @@ function _etDetectTimeRemapViaXml(seq, clip) {
       return false;
     }
     var tmpPath = Folder.temp.fsName + '/swiftedit_tr_' + (new Date().getTime()) + '.xml';
-    seq.exportAsFinalCutProXML(tmpPath);
+    // 2nd param (1) = suppressUI: prevents Premiere Pro from popping up "Translation Report" dialog!
+    seq.exportAsFinalCutProXML(tmpPath, 1);
     var f = new File(tmpPath);
     if (!f.exists) return false;
     var xmlStr = '';
@@ -1271,6 +1272,12 @@ function _etDetectTimeRemapViaXml(seq, clip) {
       }
     } finally {
       try { f.remove(); } catch (_) {}
+      try {
+        var rep1 = new File(tmpPath.replace(/\.xml$/i, ' Translation Results.txt'));
+        if (rep1.exists) rep1.remove();
+        var rep2 = new File(tmpPath.replace(/\.xml$/i, '_Translation Results.txt'));
+        if (rep2.exists) rep2.remove();
+      } catch (_) {}
     }
     return _etExtractTimeRemapFromFcpXml(xmlStr, clip.name, clip.start && clip.start.seconds);
   } catch (_) {
