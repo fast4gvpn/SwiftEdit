@@ -1170,7 +1170,8 @@
 
   /* 4. Hotkeys & Premiere .kys Conflict Checker */
   function keyEventToCombo(e) {
-    if (['Meta', 'Control', 'Alt', 'Shift'].includes(e.key)) return '';
+    if (['Meta', 'Control', 'Alt', 'Shift'].indexOf(e.key) !== -1) return '';
+    if ([16, 17, 18, 91, 93].indexOf(e.keyCode) !== -1) return '';
     var mods = [];
     if (e.metaKey) mods.push('Cmd');
     if (e.ctrlKey) mods.push('Ctrl');
@@ -1178,13 +1179,17 @@
     if (e.shiftKey) mods.push('Shift');
 
     var code = String(e.code || '');
+    var kc = Number(e.keyCode) || 0;
     var key = '';
     if (/^Key([A-Z])$/.test(code)) key = code.slice(3);
     else if (/^Digit([0-9])$/.test(code)) key = code.slice(5);
+    else if (/^Numpad([0-9])$/.test(code)) key = code.slice(6);
     else if (/^F(\d{1,2})$/.test(code)) key = code.toUpperCase();
-    else if (code === 'Space') key = 'Space';
-    else if (e.key === ' ') key = 'Space';
-    else if (/^F\d{1,2}$/i.test(e.key)) key = e.key.toUpperCase();
+    else if (code === 'Space' || e.key === ' ' || kc === 32) key = 'Space';
+    else if (/^F\d{1,2}$/i.test(String(e.key || ''))) key = String(e.key).toUpperCase();
+    else if (kc >= 112 && kc <= 123) key = 'F' + (kc - 111);
+    else if (kc >= 48 && kc <= 57) key = String(kc - 48);
+    else if (kc >= 65 && kc <= 90) key = String.fromCharCode(kc);
     else if (e.key && e.key.length === 1) key = e.key.toUpperCase();
 
     if (!key) return '';
@@ -2389,6 +2394,14 @@
 
     // Hotkey Capture & Registration
     var hkInput = $('hotkeyCaptureInput');
+    hkInput.addEventListener('focus', function () {
+      if (appBridge.setHotkeyCaptureMode) appBridge.setHotkeyCaptureMode(true);
+      hkInput.placeholder = 'Đang nghe phím... (nhấn F2, Alt+1...)';
+    });
+    hkInput.addEventListener('blur', function () {
+      if (appBridge.setHotkeyCaptureMode) appBridge.setHotkeyCaptureMode(false);
+      hkInput.placeholder = 'Click vào đây rồi nhấn phím (VD: F2, Alt+1)...';
+    });
     hkInput.addEventListener('keydown', function (e) {
       e.preventDefault();
       e.stopPropagation();
@@ -2398,6 +2411,17 @@
       hkInput.value = combo;
       checkComboConflict(combo);
     });
+    if ($('hotkeyQuickChips')) {
+      $('hotkeyQuickChips').addEventListener('click', function (e) {
+        var chip = e.target.closest('.hk-chip');
+        if (!chip) return;
+        var combo = chip.getAttribute('data-combo');
+        if (!combo) return;
+        tkState.capturedCombo = combo;
+        hkInput.value = combo;
+        checkComboConflict(combo);
+      });
+    }
 
     $('addHotkeyBtn').addEventListener('click', async function () {
       if (!tkState.capturedCombo) {

@@ -404,59 +404,66 @@
     return '';
   }
 
+  var BASE_CEP_KEY_EVENTS = [
+    // Windows / DOM keyCodes
+    { keyCode: 8 }, { keyCode: 8, metaKey: true }, { keyCode: 8, altKey: true },
+    { keyCode: 46 }, { keyCode: 35 }, { keyCode: 35, shiftKey: true },
+    { keyCode: 36 }, { keyCode: 36, shiftKey: true },
+    { keyCode: 37 }, { keyCode: 37, shiftKey: true }, { keyCode: 37, altKey: true }, { keyCode: 37, metaKey: true },
+    { keyCode: 38 }, { keyCode: 38, shiftKey: true },
+    { keyCode: 39 }, { keyCode: 39, shiftKey: true }, { keyCode: 39, altKey: true }, { keyCode: 39, metaKey: true },
+    { keyCode: 40 }, { keyCode: 40, shiftKey: true },
+    // macOS Carbon virtual keyCodes (Premiere Pro CEP on macOS)
+    { keyCode: 51 }, { keyCode: 51, altKey: true }, { keyCode: 51, metaKey: true },
+    { keyCode: 117 }, { keyCode: 115 }, { keyCode: 115, shiftKey: true },
+    { keyCode: 119 }, { keyCode: 119, shiftKey: true },
+    { keyCode: 123 }, { keyCode: 123, shiftKey: true }, { keyCode: 123, altKey: true }, { keyCode: 123, metaKey: true },
+    { keyCode: 124 }, { keyCode: 124, shiftKey: true }, { keyCode: 124, altKey: true }, { keyCode: 124, metaKey: true },
+    { keyCode: 125 }, { keyCode: 125, shiftKey: true },
+    { keyCode: 126 }, { keyCode: 126, shiftKey: true },
+    // Clipboard & Edit shortcuts
+    { keyCode: 65, metaKey: true }, { keyCode: 67, metaKey: true }, { keyCode: 86, metaKey: true },
+    { keyCode: 88, metaKey: true }, { keyCode: 90, metaKey: true }
+  ];
+
+  function buildFullHotkeyCaptureInterest() {
+    var list = BASE_CEP_KEY_EVENTS.slice();
+    // F1..F12 (Windows DOM 112..123 + macOS Carbon virtual key codes)
+    var fCodes = [112, 113, 114, 115, 116, 117, 118, 119, 120, 121, 122, 123, 96, 97, 98, 99, 100, 101, 103, 109, 111];
+    for (var i = 0; i < fCodes.length; i++) {
+      var kc = fCodes[i];
+      list.push({ keyCode: kc });
+      list.push({ keyCode: kc, shiftKey: true });
+      list.push({ keyCode: kc, altKey: true });
+      list.push({ keyCode: kc, ctrlKey: true });
+      list.push({ keyCode: kc, metaKey: true });
+    }
+    // Numbers 0..9 (DOM 48..57 + Carbon 18..29) and Letters A..Z (DOM 65..90 + Carbon 0..46) with modifiers
+    for (var k = 0; k <= 90; k++) {
+      if ((k >= 0 && k <= 46) || (k >= 48 && k <= 57) || (k >= 65 && k <= 90)) {
+        list.push({ keyCode: k, altKey: true });
+        list.push({ keyCode: k, ctrlKey: true });
+        list.push({ keyCode: k, metaKey: true });
+        list.push({ keyCode: k, altKey: true, shiftKey: true });
+        list.push({ keyCode: k, ctrlKey: true, shiftKey: true });
+        list.push({ keyCode: k, metaKey: true, shiftKey: true });
+      }
+    }
+    return list;
+  }
+
+  function setHotkeyCaptureMode(active) {
+    if (!isCEP || !csInterface.registerKeyEventsInterest) return;
+    try {
+      var arr = active ? buildFullHotkeyCaptureInterest() : BASE_CEP_KEY_EVENTS;
+      csInterface.registerKeyEventsInterest(JSON.stringify(arr));
+    } catch (_) {}
+  }
+
   function setupMacCEPShortcuts() {
     if (isCEP && csInterface.registerKeyEventsInterest) {
       try {
-        csInterface.registerKeyEventsInterest(JSON.stringify([
-          // Windows / DOM keyCodes
-          { keyCode: 8 },
-          { keyCode: 8, metaKey: true },
-          { keyCode: 8, altKey: true },
-          { keyCode: 46 },
-          { keyCode: 35 },
-          { keyCode: 35, shiftKey: true },
-          { keyCode: 36 },
-          { keyCode: 36, shiftKey: true },
-          { keyCode: 37 },
-          { keyCode: 37, shiftKey: true },
-          { keyCode: 37, altKey: true },
-          { keyCode: 37, metaKey: true },
-          { keyCode: 38 },
-          { keyCode: 38, shiftKey: true },
-          { keyCode: 39 },
-          { keyCode: 39, shiftKey: true },
-          { keyCode: 39, altKey: true },
-          { keyCode: 39, metaKey: true },
-          { keyCode: 40 },
-          { keyCode: 40, shiftKey: true },
-          // macOS Carbon virtual keyCodes (Premiere Pro CEP on macOS)
-          { keyCode: 51 },
-          { keyCode: 51, altKey: true },
-          { keyCode: 51, metaKey: true },
-          { keyCode: 117 },
-          { keyCode: 115 },
-          { keyCode: 115, shiftKey: true },
-          { keyCode: 119 },
-          { keyCode: 119, shiftKey: true },
-          { keyCode: 123 },
-          { keyCode: 123, shiftKey: true },
-          { keyCode: 123, altKey: true },
-          { keyCode: 123, metaKey: true },
-          { keyCode: 124 },
-          { keyCode: 124, shiftKey: true },
-          { keyCode: 124, altKey: true },
-          { keyCode: 124, metaKey: true },
-          { keyCode: 125 },
-          { keyCode: 125, shiftKey: true },
-          { keyCode: 126 },
-          { keyCode: 126, shiftKey: true },
-          // Clipboard & Edit shortcuts
-          { keyCode: 65, metaKey: true },
-          { keyCode: 67, metaKey: true },
-          { keyCode: 86, metaKey: true },
-          { keyCode: 88, metaKey: true },
-          { keyCode: 90, metaKey: true }
-        ]));
+        csInterface.registerKeyEventsInterest(JSON.stringify(BASE_CEP_KEY_EVENTS));
       } catch (_) {}
     }
 
@@ -1600,6 +1607,7 @@
     hasNode: hasNode,
     nodeRequire: nodeRequire,
     getExtensionRoot: getExtensionRoot,
+    setHotkeyCaptureMode: setHotkeyCaptureMode,
     pickFileOrFolder: pickFileOrFolder,
     evalPremiere: evalPremiere,
     apiCall: apiCall,
