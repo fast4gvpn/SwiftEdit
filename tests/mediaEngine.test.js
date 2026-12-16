@@ -1087,5 +1087,212 @@ test('v2.2.0 Color Vault multi-track + openSequence + Pro Editing Utilities', ()
   assert.equal(ctx._etExtractTimeRemapFromFcpXml(sampleXml, 'L7785.MP4', 54.0), true, 'Time-remapped clip at 54s must trigger Auto-Nest');
 });
 
+test('v2.2.9 Color Vault never duplicates sequence & Auto-Ducking holds duckDb across split music cuts', () => {
+  const vm = require('node:vm');
+  const hostCode = fs.readFileSync(path.join(EXTENSION_ROOT, 'jsx', 'host.jsx'), 'utf8');
+  const ctx = {
+    $: { global: {} },
+    JSON: JSON, Math: Math, RegExp: RegExp, String: String, Number: Number, Boolean: Boolean,
+    Object: Object, Array: Array, Date: Date, Error: Error,
+    Time: function () { this.seconds = 0; this.ticks = '0'; },
+    app: {}
+  };
+  vm.runInNewContext(hostCode, ctx);
+
+  // 1. Color Vault must create via createNewSequenceFromClips (never calling templateSeq.clone()) and reuse across saves
+  let cloneCalled = 0;
+  let createFromClipsCalls = 0;
+  let seedRemoved = false;
+  const seqList = [];
+  const rootBins = [];
+  const vaultBinChildren = [];
+  const vaultBin = {
+    name: 'SwiftEdit Color Vault',
+    type: 2,
+    children: {
+      get numItems() { return vaultBinChildren.length; }
+    }
+  };
+  const rootItem = {
+    children: {
+      get numItems() { return rootBins.length; }
+    },
+    createBin: (name) => {
+      if (name === 'SwiftEdit Color Vault') {
+        rootBins.push(vaultBin);
+        rootItem.children[rootBins.length - 1] = vaultBin;
+        return vaultBin;
+      }
+      return null;
+    }
+  };
+  const mainSeq = {
+    sequenceID: 'main-seq-1',
+    name: 'tiec-nha-gai',
+    clone: () => { cloneCalled++; return true; },
+    videoTracks: { numTracks: 0 },
+    audioTracks: { numTracks: 0 }
+  };
+  seqList.push(mainSeq);
+  const sequencesCol = {
+    get numItems() { return seqList.length; },
+    0: mainSeq
+  };
+  const seedItem = { name: 'Adjustment Layer', type: 1, isSequence: () => false };
+
+  ctx.app = {
+    project: {
+      rootItem: rootItem,
+      sequences: sequencesCol,
+      activeSequence: mainSeq,
+      createNewSequenceFromClips: (name, items, bin) => {
+        createFromClipsCalls++;
+        const vProjItem = { name: name, nodeId: 'vault-node-1', isSequence: () => true, moveBin: () => {} };
+        const vSeq = {
+          sequenceID: 'vault-seq-1',
+          name: name,
+          projectItem: vProjItem,
+          videoTracks: {
+            numTracks: 1,
+            0: {
+              clips: {
+                numItems: 1,
+                0: { remove: () => { seedRemoved = true; } }
+              }
+            }
+          },
+          audioTracks: { numTracks: 0 }
+        };
+        seqList.push(vSeq);
+        sequencesCol[seqList.length - 1] = vSeq;
+        if (bin === vaultBin) {
+          vaultBinChildren.push(vProjItem);
+          vaultBin.children[vaultBinChildren.length - 1] = vProjItem;
+        }
+        return vSeq;
+      }
+    }
+  };
+
+  const v1 = ctx._etFindOrCreateColorVaultSequence(mainSeq, seedItem);
+  assert.ok(v1, 'Must create Color Vault sequence');
+  assert.equal(v1.sequenceID, 'vault-seq-1');
+  assert.equal(cloneCalled, 0, 'Must NEVER call templateSeq.clone() when createNewSequenceFromClips is available');
+  assert.equal(createFromClipsCalls, 1);
+  assert.equal(seedRemoved, true, 'Seed clip must be cleared from Vault sequence');
+
+  // Second save must reuse existing Vault without creating another sequence
+  const v2 = ctx._etFindOrCreateColorVaultSequence(mainSeq, seedItem);
+  assert.equal(v2, v1, 'Must reuse existing Color Vault');
+  assert.equal(createFromClipsCalls, 1);
+  assert.equal(cloneCalled, 0);
+
+  // 2. Auto-Ducking across 3 consecutive split music pieces [0..25], [25..35], [35..50] under voice [10..40]
+  const REF_ZERO_DB = 0.17782794;
+  const toDb = (lin) => Number((20 * Math.log10(lin / REF_ZERO_DB)).toFixed(2));
+  const makeMusicClip = (startSec, endSec, inSec) => {
+    const keys = [];
+    let curVal = REF_ZERO_DB;
+    let tv = false;
+    const lvlProp = {
+      displayName: 'Level',
+      isTimeVarying: () => tv,
+      setTimeVarying: (v) => { tv = Boolean(v); if (!v) keys.length = 0; },
+      getValue: () => curVal,
+      setValue: (v) => { curVal = v; },
+      getKeys: () => keys.map((k) => ({ seconds: k.sec })),
+      getValueAtKey: (t) => {
+        const hit = keys.find((k) => Math.abs(k.sec - t.seconds) < 0.001);
+        return hit ? hit.val : curVal;
+      },
+      removeKey: () => {},
+      addKey: (t) => {
+        if (!keys.find((k) => Math.abs(k.sec - t.seconds) < 0.001)) {
+          keys.push({ sec: Number(t.seconds.toFixed(3)), val: curVal });
+        }
+      },
+      setValueAtKey: (t, v) => {
+        const hit = keys.find((k) => Math.abs(k.sec - t.seconds) < 0.001);
+        if (hit) hit.val = v;
+        else keys.push({ sec: Number(t.seconds.toFixed(3)), val: v });
+      }
+    };
+    return {
+      start: { seconds: startSec, ticks: String(startSec * 1000) },
+      end: { seconds: endSec, ticks: String(endSec * 1000) },
+      inPoint: { seconds: inSec },
+      isSelected: () => true,
+      components: {
+        numItems: 1,
+        0: { matchName: 'ADBE Volume', displayName: 'Volume', properties: { numItems: 1, 0: lvlProp } }
+      },
+      _keys: keys,
+      _getVal: () => curVal,
+      _isTv: () => tv
+    };
+  };
+
+  const m1 = makeMusicClip(0, 25, 0);
+  const m2 = makeMusicClip(25, 35, 25);
+  const m3 = makeMusicClip(35, 50, 35);
+  const duckSeq = {
+    audioTracks: {
+      numTracks: 2,
+      0: { clips: { numItems: 1, 0: { start: { seconds: 10 }, end: { seconds: 40 } } } },
+      1: { clips: { numItems: 3, 0: m1, 1: m2, 2: m3 } }
+    }
+  };
+  ctx.app.project.activeSequence = duckSeq;
+
+  const duckRes = JSON.parse(ctx.dowstreamApplyAutoDucking(JSON.stringify({
+    voiceTrack: 1,
+    musicTrack: 2,
+    selectedOnly: false,
+    baseDb: 0,
+    duckDb: -12,
+    fadeSec: 1.0,
+    fadeKeys: 3,
+    voiceAlign: 'center'
+  })));
+  assert.equal(duckRes.ok, true);
+  assert.equal(duckRes.duckedClips, 3);
+
+  // Piece 1 [0..25]: fades down 9.5 (0dB) -> 10.0 (-6dB) -> 10.5 (-12dB), holds -12dB into cut at 25s (NO jump to 0dB!)
+  assert.deepEqual(
+    m1._keys.map((k) => [k.sec, toDb(k.val)]),
+    [[9.5, 0], [10, -6], [10.5, -12]],
+    'Clip 1 must fade down and hold -12dB at cut without jumping back up to 0dB'
+  );
+
+  // Piece 2 [25..35] completely under voice: flat -12dB (zero jump up to 0dB)
+  assert.equal(m2._isTv(), false);
+  assert.equal(toDb(m2._getVal()), -12, 'Split middle piece completely under voice must stay flat at -12dB');
+
+  // Piece 3 [35..50]: holds -12dB from cut until 39.5s, then fades smoothly up to 0dB
+  assert.deepEqual(
+    m3._keys.map((k) => [k.sec, toDb(k.val)]),
+    [[39.5, -12], [40, -6], [40.5, 0]],
+    'Clip 3 must start at -12dB across the cut and only fade up when voice ends'
+  );
+
+  // 3. Cut right in the middle of fade-down (at 10.0s): seamless -6dB on both sides of the cut
+  const mcA = makeMusicClip(0, 10, 0);
+  const mcB = makeMusicClip(10, 25, 10);
+  ctx.app.project.activeSequence = {
+    audioTracks: {
+      numTracks: 2,
+      0: { clips: { numItems: 1, 0: { start: { seconds: 10 }, end: { seconds: 40 } } } },
+      1: { clips: { numItems: 2, 0: mcA, 1: mcB } }
+    }
+  };
+  const midCutRes = JSON.parse(ctx.dowstreamApplyAutoDucking(JSON.stringify({
+    voiceTrack: 1, musicTrack: 2, selectedOnly: false, baseDb: 0, duckDb: -12, fadeSec: 1.0, fadeKeys: 3, voiceAlign: 'center'
+  })));
+  assert.equal(midCutRes.ok, true);
+  assert.deepEqual(mcA._keys.map((k) => [k.sec, toDb(k.val)]), [[9.5, 0], [10, -6]]);
+  assert.deepEqual(mcB._keys.map((k) => [k.sec, toDb(k.val)]), [[10, -6], [10.5, -12]]);
+});
+
+
 
 

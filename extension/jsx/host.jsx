@@ -1891,6 +1891,75 @@ function dowstreamGetVoiceTrackMedia(voiceTrackNumber) {
   }
 }
 
+function _etBuildDuckWindows(merged, fadeSec, voiceAlign) {
+  var windows = [];
+  for (var s = 0; s < merged.length; s++) {
+    var seg = merged[s];
+    var tlPre = seg.start - fadeSec;
+    var tlDown = seg.start;
+    var tlUpStart = seg.end;
+    var tlPost = seg.end + fadeSec;
+
+    if (voiceAlign === 'center') {
+      var halfFade = fadeSec * 0.5;
+      tlPre = seg.start - halfFade;
+      tlDown = seg.start + halfFade;
+      tlUpStart = seg.end - halfFade;
+      tlPost = seg.end + halfFade;
+      if (tlDown > tlUpStart) {
+        var midSeg = (seg.start + seg.end) * 0.5;
+        tlDown = midSeg;
+        tlUpStart = midSeg;
+      }
+    } else if (voiceAlign === 'inside') {
+      tlPre = seg.start;
+      tlDown = seg.start + fadeSec;
+      tlUpStart = seg.end - fadeSec;
+      tlPost = seg.end;
+      if (tlDown > tlUpStart) {
+        var midIn = (seg.start + seg.end) * 0.5;
+        tlDown = midIn;
+        tlUpStart = midIn;
+      }
+    }
+    windows.push({
+      tlPre: tlPre,
+      tlDown: tlDown,
+      tlUpStart: tlUpStart,
+      tlPost: tlPost
+    });
+  }
+  return windows;
+}
+
+function _etEvalDuckDbAt(tlTime, windows, baseDb, duckDb) {
+  var bestDb = baseDb;
+  for (var i = 0; i < windows.length; i++) {
+    var w = windows[i];
+    if (tlTime <= w.tlPre || tlTime >= w.tlPost) continue;
+    var db = baseDb;
+    if (tlTime >= w.tlDown && tlTime <= w.tlUpStart) {
+      db = duckDb;
+    } else if (tlTime < w.tlDown) {
+      var spanD = w.tlDown - w.tlPre;
+      var fracD = spanD > 0.0001 ? ((tlTime - w.tlPre) / spanD) : 1;
+      var easeD = (1 - Math.cos(Math.PI * fracD)) * 0.5;
+      db = baseDb + (duckDb - baseDb) * easeD;
+    } else {
+      var spanU = w.tlPost - w.tlUpStart;
+      var fracU = spanU > 0.0001 ? ((tlTime - w.tlUpStart) / spanU) : 1;
+      var easeU = (1 - Math.cos(Math.PI * fracU)) * 0.5;
+      db = duckDb + (baseDb - duckDb) * easeU;
+    }
+    if (duckDb <= baseDb) {
+      if (db < bestDb) bestDb = db;
+    } else {
+      if (db > bestDb) bestDb = db;
+    }
+  }
+  return bestDb;
+}
+
 function dowstreamApplyAutoDucking(optionsJson) {
   try {
     var seq = app.project && app.project.activeSequence;
@@ -1967,6 +2036,7 @@ function dowstreamApplyAutoDucking(optionsJson) {
 
     // 0 dB in Premiere Volume Level corresponds to 10^(-15/20) = 0.17782794
     var REF_ZERO_DB = 0.17782794;
+    var windows = _etBuildDuckWindows(merged, fadeSec, voiceAlign);
     var duckedClips = 0;
     var snapshot = [];
 
@@ -1999,76 +2069,72 @@ function dowstreamApplyAutoDucking(optionsJson) {
       }
       snapshot.push(snapItem);
 
-      _etClearAllKeys(lvlProp);
-      var idleLinear = REF_ZERO_DB * Math.pow(10, baseDb / 20);
-      lvlProp.setValue(idleLinear, true);
-      lvlProp.setTimeVarying(true);
-
       var clipTimelineStart = Number(mClip.start.seconds);
       var clipTimelineEnd = Number(mClip.end.seconds);
       var clipIn = Number(mClip.inPoint.seconds);
+      if (clipTimelineEnd <= clipTimelineStart) continue;
 
-      for (var s = 0; s < merged.length; s++) {
-        var seg = merged[s];
-        if (seg.end <= clipTimelineStart || seg.start >= clipTimelineEnd) continue;
+      // Sample continuous ducking envelope across [clipTimelineStart, clipTimelineEnd]
+      // so split/cut music pieces hold duckDb (-12dB) seamlessly through every cut under voice!
+      var sampleTimes = [clipTimelineStart, clipTimelineEnd];
+      for (var s = 0; s < windows.length; s++) {
+        var w = windows[s];
+        if (w.tlPost <= clipTimelineStart || w.tlPre >= clipTimelineEnd) continue;
 
-        // Compute fade-down [tlPre -> tlDown] and fade-up [tlUpStart -> tlPost] in timeline seconds
-        var tlPre = seg.start - fadeSec;
-        var tlDown = seg.start;
-        var tlUpStart = seg.end;
-        var tlPost = seg.end + fadeSec;
-
-        if (voiceAlign === 'center') {
-          var halfFade = fadeSec * 0.5;
-          tlPre = seg.start - halfFade;
-          tlDown = seg.start + halfFade;
-          tlUpStart = seg.end - halfFade;
-          tlPost = seg.end + halfFade;
-          if (tlDown > tlUpStart) {
-            var midSeg = (seg.start + seg.end) * 0.5;
-            tlDown = midSeg;
-            tlUpStart = midSeg;
-          }
-        } else if (voiceAlign === 'inside') {
-          tlPre = seg.start;
-          tlDown = seg.start + fadeSec;
-          tlUpStart = seg.end - fadeSec;
-          tlPost = seg.end;
-          if (tlDown > tlUpStart) {
-            var midIn = (seg.start + seg.end) * 0.5;
-            tlDown = midIn;
-            tlUpStart = midIn;
-          }
-        }
-
-        var clipDur = clipTimelineEnd - clipTimelineStart;
-        var tPre = clipIn + Math.max(0, Math.min(clipDur, tlPre - clipTimelineStart));
-        var tDown = clipIn + Math.max(0, Math.min(clipDur, tlDown - clipTimelineStart));
-        var tUpStart = clipIn + Math.max(0, Math.min(clipDur, tlUpStart - clipTimelineStart));
-        var tPost = clipIn + Math.max(0, Math.min(clipDur, tlPost - clipTimelineStart));
-
-        // Fade down: fadeKeys anchor points evenly spaced from tPre -> tDown
         for (var dIdx = 0; dIdx < fadeKeys; dIdx++) {
           var dFrac = fadeKeys > 1 ? (dIdx / (fadeKeys - 1)) : 1;
-          var dEase = (1 - Math.cos(Math.PI * dFrac)) * 0.5;
-          var dTime = tPre + (tDown - tPre) * dFrac;
-          var dDb = baseDb + (duckDb - baseDb) * dEase;
-          var dVal = REF_ZERO_DB * Math.pow(10, dDb / 20);
-          var kd = _etMakeTime(dTime);
-          lvlProp.addKey(kd);
-          lvlProp.setValueAtKey(kd, dVal, true);
+          var dTime = w.tlPre + (w.tlDown - w.tlPre) * dFrac;
+          if (dTime > clipTimelineStart + 0.005 && dTime < clipTimelineEnd - 0.005) {
+            sampleTimes.push(dTime);
+          }
         }
 
-        // Fade up: fadeKeys anchor points evenly spaced from tUpStart -> tPost
         for (var uIdx = 0; uIdx < fadeKeys; uIdx++) {
           var uFrac = fadeKeys > 1 ? (uIdx / (fadeKeys - 1)) : 1;
-          var uEase = (1 - Math.cos(Math.PI * uFrac)) * 0.5;
-          var uTime = tUpStart + (tPost - tUpStart) * uFrac;
-          var uDb = duckDb + (baseDb - duckDb) * uEase;
-          var uVal = REF_ZERO_DB * Math.pow(10, uDb / 20);
-          var ku = _etMakeTime(uTime);
-          lvlProp.addKey(ku);
-          lvlProp.setValueAtKey(ku, uVal, true);
+          var uTime = w.tlUpStart + (w.tlPost - w.tlUpStart) * uFrac;
+          if (uTime > clipTimelineStart + 0.005 && uTime < clipTimelineEnd - 0.005) {
+            sampleTimes.push(uTime);
+          }
+        }
+      }
+
+      sampleTimes.sort(function (a, b) { return a - b; });
+      var pts = [];
+      var minDb = 999;
+      var maxDb = -999;
+      for (var st = 0; st < sampleTimes.length; st++) {
+        var tCur = sampleTimes[st];
+        if (pts.length && Math.abs(tCur - pts[pts.length - 1].tlTime) < 0.005) continue;
+        var dbCur = _etEvalDuckDbAt(tCur, windows, baseDb, duckDb);
+        if (dbCur < minDb) minDb = dbCur;
+        if (dbCur > maxDb) maxDb = dbCur;
+        pts.push({ tlTime: tCur, db: dbCur });
+      }
+
+      _etClearAllKeys(lvlProp);
+      if (maxDb - minDb < 0.02) {
+        // Entire clip sits at one constant level (e.g. split middle piece completely under voice -> flat duckDb)
+        var flatLinear = REF_ZERO_DB * Math.pow(10, pts[0].db / 20);
+        try { lvlProp.setTimeVarying(false); } catch (_) {}
+        lvlProp.setValue(flatLinear, true);
+      } else {
+        var startLinear = REF_ZERO_DB * Math.pow(10, pts[0].db / 20);
+        lvlProp.setValue(startLinear, true);
+        lvlProp.setTimeVarying(true);
+
+        for (var pi = 0; pi < pts.length; pi++) {
+          var keep = true;
+          if (pi === 0 && pts.length > 1 && Math.abs(pts[0].db - pts[1].db) < 0.02) {
+            keep = false;
+          } else if (pi === pts.length - 1 && pts.length > 1 && Math.abs(pts[pi].db - pts[pi - 1].db) < 0.02) {
+            keep = false;
+          }
+          if (!keep) continue;
+          var mediaTime = clipIn + (pts[pi].tlTime - clipTimelineStart);
+          var keyVal = REF_ZERO_DB * Math.pow(10, pts[pi].db / 20);
+          var kt = _etMakeTime(mediaTime);
+          lvlProp.addKey(kt);
+          lvlProp.setValueAtKey(kt, keyVal, true);
         }
       }
       duckedClips++;
@@ -4000,7 +4066,9 @@ function _etFindSequenceByIdOrItem(seqId, projItem) {
   if (targetName) {
     for (var j = 0; j < app.project.sequences.numItems; j++) {
       var s2 = app.project.sequences[j];
-      if (s2 && String(s2.name || '') === targetName) return s2;
+      if (!s2) continue;
+      if (String(s2.name || '') === targetName) return s2;
+      if (s2.projectItem && String(s2.projectItem.name || '') === targetName) return s2;
     }
   }
   return null;
@@ -4516,49 +4584,121 @@ function dowstreamFinishColorPaste() {
   }
 }
 
-function _etFindOrCreateColorVaultSequence(templateSeq) {
+function _etClearSequenceClips(seqObj) {
+  if (!seqObj) return;
+  if (seqObj.videoTracks) {
+    for (var vt = 0; vt < seqObj.videoTracks.numTracks; vt++) {
+      var vTr = seqObj.videoTracks[vt];
+      for (var vc = vTr.clips.numItems - 1; vc >= 0; vc--) {
+        try { vTr.clips[vc].remove(false, false); } catch (_) {}
+      }
+    }
+  }
+  if (seqObj.audioTracks) {
+    for (var at = 0; at < seqObj.audioTracks.numTracks; at++) {
+      var aTr = seqObj.audioTracks[at];
+      for (var ac = aTr.clips.numItems - 1; ac >= 0; ac--) {
+        try { aTr.clips[ac].remove(false, false); } catch (_) {}
+      }
+    }
+  }
+}
+
+function _etFindAnySeedClipItem(parentItem, depth) {
+  if (!parentItem || !parentItem.children || depth > 4) return null;
+  for (var i = 0; i < parentItem.children.numItems; i++) {
+    var ch = parentItem.children[i];
+    if (!ch) continue;
+    if (ch.type === 1 && !(ch.isSequence && ch.isSequence())) {
+      return ch;
+    }
+    if (ch.type === 2 && ch.children) {
+      var found = _etFindAnySeedClipItem(ch, depth + 1);
+      if (found) return found;
+    }
+  }
+  return null;
+}
+
+function _etFindOrCreateColorVaultSequence(templateSeq, seedProjectItem) {
   var vaultName = '_SwiftEdit_Color_Vault';
-  var existing = _etFindSequenceByIdOrItem('', { name: vaultName });
-  if (existing) return existing;
-  if (!templateSeq || !templateSeq.clone) return null;
+  var cachedId = $.global._dsColorVaultSeqId ? String($.global._dsColorVaultSeqId) : '';
+  var existing = _etFindSequenceByIdOrItem(cachedId, { name: vaultName });
+  if (existing) {
+    $.global._dsColorVaultSeqId = String(existing.sequenceID || '');
+    return existing;
+  }
 
-  var okClone = templateSeq.clone();
-  if (!okClone) return null;
-
-  var clonedSeq = null;
-  var cloneBase = String(templateSeq.name || '');
-  for (var i = app.project.sequences.numItems - 1; i >= 0; i--) {
-    var s = app.project.sequences[i];
-    if (s && s !== templateSeq && String(s.name || '').indexOf(cloneBase) === 0) {
-      clonedSeq = s;
-      break;
+  var bin = _dsFindOrCreateBin('SwiftEdit Color Vault');
+  if (bin && bin.children) {
+    for (var b = 0; b < bin.children.numItems; b++) {
+      var item = bin.children[b];
+      if (item && item.isSequence && item.isSequence()) {
+        var foundInBin = _etFindSequenceByIdOrItem('', item);
+        if (foundInBin) {
+          try { foundInBin.name = vaultName; } catch (_) {}
+          try { if (foundInBin.projectItem) foundInBin.projectItem.name = vaultName; } catch (_) {}
+          $.global._dsColorVaultSeqId = String(foundInBin.sequenceID || '');
+          return foundInBin;
+        }
+      }
     }
   }
-  if (!clonedSeq) {
-    clonedSeq = app.project.sequences[app.project.sequences.numItems - 1];
-  }
-  if (!clonedSeq || clonedSeq === templateSeq) return null;
 
-  clonedSeq.name = vaultName;
-  for (var vt = 0; vt < clonedSeq.videoTracks.numTracks; vt++) {
-    var vTr = clonedSeq.videoTracks[vt];
-    for (var vc = vTr.clips.numItems - 1; vc >= 0; vc--) {
-      try { vTr.clips[vc].remove(false, false); } catch (_) {}
+  var vaultSeq = null;
+  // Primary path: create a lightweight 1-clip sequence directly inside the Vault bin
+  // without ever cloning/duplicating the user's editing sequence!
+  if (app.project && app.project.createNewSequenceFromClips) {
+    var seed = seedProjectItem;
+    if (!seed || (seed.isSequence && seed.isSequence())) {
+      seed = _etFindAnySeedClipItem(app.project.rootItem, 0);
+    }
+    if (seed) {
+      try {
+        var created = app.project.createNewSequenceFromClips(vaultName, [seed], bin);
+        if (created && created !== templateSeq) {
+          vaultSeq = created;
+        } else {
+          vaultSeq = _etFindSequenceByIdOrItem('', { name: vaultName });
+        }
+      } catch (_) {}
     }
   }
-  for (var at = 0; at < clonedSeq.audioTracks.numTracks; at++) {
-    var aTr = clonedSeq.audioTracks[at];
-    for (var ac = aTr.clips.numItems - 1; ac >= 0; ac--) {
-      try { aTr.clips[ac].remove(false, false); } catch (_) {}
+
+  // Last-resort fallback only if project has zero regular clip items
+  if (!vaultSeq && templateSeq && templateSeq.clone) {
+    var okClone = templateSeq.clone();
+    if (okClone) {
+      var cloneBase = String(templateSeq.name || '');
+      for (var i = app.project.sequences.numItems - 1; i >= 0; i--) {
+        var s = app.project.sequences[i];
+        if (s && s !== templateSeq && String(s.name || '').indexOf(cloneBase) === 0) {
+          vaultSeq = s;
+          break;
+        }
+      }
+      if (!vaultSeq) {
+        vaultSeq = app.project.sequences[app.project.sequences.numItems - 1];
+      }
+      if (vaultSeq === templateSeq) vaultSeq = null;
     }
   }
+
+  if (!vaultSeq) return null;
+
+  try { vaultSeq.name = vaultName; } catch (_) {}
   try {
-    var bin = _dsFindOrCreateBin('SwiftEdit Color Vault');
-    if (bin && clonedSeq.projectItem && clonedSeq.projectItem.moveBin) {
-      clonedSeq.projectItem.moveBin(bin);
+    if (vaultSeq.projectItem) {
+      vaultSeq.projectItem.name = vaultName;
+      if (bin && vaultSeq.projectItem.moveBin) {
+        vaultSeq.projectItem.moveBin(bin);
+      }
     }
   } catch (_) {}
-  return clonedSeq;
+
+  _etClearSequenceClips(vaultSeq);
+  $.global._dsColorVaultSeqId = String(vaultSeq.sequenceID || '');
+  return vaultSeq;
 }
 
 function dowstreamVaultEnsureAndPrepareSave(slotIndex) {
@@ -4576,7 +4716,7 @@ function dowstreamVaultEnsureAndPrepareSave(slotIndex) {
       instances.push(_etReadComponentValues(lumetris[i]));
     }
 
-    var vaultSeq = _etFindOrCreateColorVaultSequence(seq);
+    var vaultSeq = _etFindOrCreateColorVaultSequence(seq, refClip.projectItem);
     if (!vaultSeq) {
       return _etStringify({
         ok: true,
@@ -4683,7 +4823,8 @@ function dowstreamVaultPrepareApply(optionsJson) {
       return _etStringify({ ok: false, error: 'H\u00e3y ch\u1ecdn c\u00e1c clip c\u1ea7n \u00e1p m\u00e0u tr\u00ean Timeline.' });
     }
 
-    var vaultSeq = _etFindSequenceByIdOrItem('', { name: '_SwiftEdit_Color_Vault' });
+    var cachedVaultId = $.global._dsColorVaultSeqId ? String($.global._dsColorVaultSeqId) : '';
+    var vaultSeq = _etFindSequenceByIdOrItem(cachedVaultId, { name: '_SwiftEdit_Color_Vault' });
     if (!vaultSeq) {
       return _etStringify({ ok: true, useScalarFallback: true });
     }
